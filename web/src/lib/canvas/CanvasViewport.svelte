@@ -1,0 +1,254 @@
+<!--
+  Dual-layer canvas host + pointer bridge.
+
+  Bottom `static` canvas: grid, committed shapes, edges, labels — redrawn only
+  when the engine reports DIRTY_STATIC (scene edits, pan, zoom).
+  Top `interactive` canvas: hover, anchors, selection, previews — redrawn on
+  DIRTY_INTERACTIVE. Pointer/wheel events are forwarded to Rust untouched; JS
+  never holds scene state.
+-->
+<script lang="ts">
+  import { onMount, type Snippet } from 'svelte';
+  import type { Engine } from '../engine';
+  import { drawRenderList } from './renderer';
+  import { imageResolver } from './images';
+  import { CURSORS, DIRTY_CURSOR, DIRTY_INTERACTIVE, DIRTY_STATIC } from './protocol';
+
+  interface Props {
+    engine: Engine;
+    memory: WebAssembly.Memory;
+    /** Mount the interactive overlay layer (false for a static viewer). */
+    interactiveLayer?: boolean;
+    /** Forward pointer/wheel input to the engine. */
+    captureInput?: boolean;
+    /** Lets the canvas own touch gestures (disable browser scrolling on it). */
+    ownTouch?: boolean;
+    /** Space-bar held: pointer drags pan regardless of tool. */
+    spacePan?: boolean;
+    /** Called after each frame with the engine's dirty flags. */
+    onframe?: (flags: number) => void;
+    /** Called when the container is resized (CSS pixels). */
+    onresize?: (width: number, height: number) => void;
+    children?: Snippet;
+  }
+
+  let {
+    engine,
+    memory,
+    interactiveLayer = true,
+    captureInput = true,
+    ownTouch = true,
+    spacePan = false,
+    onframe,
+    onresize,
+    children,
+  }: Props = $props();
+
+  let container: HTMLDivElement;
+  let staticCanvas: HTMLCanvasElement;
+  let interactiveCanvas = $state<HTMLCanvasElement>();
+  let cursor = $state('default');
+
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  let raf = 0;
+  let alive = true;
+
+  /** Schedules a frame; call after any engine mutation made outside this component. */
+  export function requestRender(): void {
+    if (!raf && alive) raf = requestAnimationFrame(frame);
+  }
+
+  /** Forces both layers to redraw on the next frame. */
+  export function invalidate(): void {
+    forceAll = true;
+    requestRender();
+  }
+  let forceAll = true;
+
+  /** Last pointer position over the canvas (CSS px), null once it leaves. */
+  let pointer: [number, number] | null = null;
+
+  /** Viewport size and the pointer position, both in CSS pixels. */
+  export function viewportInfo(): { width: number; height: number; pointer: [number, number] | null } {
+    return { width, height, pointer };
+  }
+
+  /** Converts client (page) coordinates to viewport CSS pixels. */
+  export function toLocal(clientX: number, clientY: number): [number, number] {
+    const r = container.getBoundingClientRect();
+    return [clientX - r.left, clientY - r.top];
+  }
+
+  // Pictures decode asynchronously; repaint the static layer when one lands.
+  const images = $derived(imageResolver(engine, () => invalidate()));
+
+  function paint(canvas: HTMLCanvasElement | undefined, ptr: number, len: number, strings: () => string[]) {
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Zero-copy view straight into Wasm linear memory. Created fresh each
+    // frame because the buffer is detached whenever memory grows.
+    const buf = new Float32Array(memory.buffer, ptr, len);
+    drawRenderList(ctx, buf, strings(), { dpr, width, height, images });
+  }
+
+  function frame() {
+    raf = 0;
+    if (!alive) return;
+    let flags = engine.take_dirty();
+    if (forceAll) {
+      flags |= DIRTY_STATIC | DIRTY_INTERACTIVE;
+      forceAll = false;
+    }
+    if (flags & DIRTY_STATIC) {
+      engine.build_static();
+      paint(staticCanvas, engine.static_ptr(), engine.static_len(), () => engine.static_strings());
+    }
+    if (flags & DIRTY_INTERACTIVE && interactiveLayer) {
+      engine.build_interactive();
+      paint(interactiveCanvas, engine.interactive_ptr(), engine.interactive_len(), () => engine.interactive_strings());
+    }
+    if (flags & DIRTY_CURSOR) cursor = CURSORS[engine.cursor()] ?? 'default';
+    onframe?.(flags);
+  }
+
+  function resize() {
+    const rect = container.getBoundingClientRect();
+    width = Math.max(1, rect.width);
+    height = Math.max(1, rect.height);
+    dpr = window.devicePixelRatio || 1;
+    for (const c of [staticCanvas, interactiveCanvas]) {
+      if (!c) continue;
+      c.width = Math.round(width * dpr);
+      c.height = Math.round(height * dpr);
+    }
+    engine.set_viewport(width, height);
+    onresize?.(width, height);
+    invalidate();
+  }
+
+  function local(e: PointerEvent | MouseEvent | WheelEvent): [number, number] {
+    const r = container.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  }
+
+  function onpointerdown(e: PointerEvent) {
+    if (!captureInput) return;
+    // Commit an open inline text edit (its blur handler) before the engine
+    // sees the press, so a new edit can't replace it unsaved.
+    const active = document.activeElement;
+    if (active instanceof HTMLTextAreaElement && container.contains(active)) active.blur();
+    container.setPointerCapture(e.pointerId);
+    const [x, y] = local(e);
+    engine.pointer_down(x, y, e.button, e.shiftKey, spacePan);
+    requestRender();
+  }
+
+  function onpointermove(e: PointerEvent) {
+    pointer = local(e);
+    if (!captureInput) return;
+    const [x, y] = pointer;
+    engine.pointer_move(x, y, e.shiftKey);
+    requestRender();
+  }
+
+  function onpointerup(e: PointerEvent) {
+    if (!captureInput) return;
+    if (container.hasPointerCapture(e.pointerId)) container.releasePointerCapture(e.pointerId);
+    const [x, y] = local(e);
+    engine.pointer_up(x, y);
+    requestRender();
+  }
+
+  function onpointerleave() {
+    pointer = null;
+    if (!captureInput) return;
+    engine.pointer_leave();
+    requestRender();
+  }
+
+  function ondblclick(e: MouseEvent) {
+    if (!captureInput) return;
+    const [x, y] = local(e);
+    engine.double_click(x, y);
+    requestRender();
+  }
+
+  function onwheel(e: WheelEvent) {
+    if (!captureInput) return;
+    const [x, y] = local(e);
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
+    // Shift+wheel scrolls horizontally on mice that only have a vertical wheel.
+    let dx = e.deltaX * unit;
+    let dy = e.deltaY * unit;
+    if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0];
+    if (engine.wheel(x, y, dx, dy, e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      requestRender();
+    }
+  }
+
+  // (Re)size when the overlay layer is mounted after a prop change.
+  $effect(() => {
+    if (interactiveCanvas && container) resize();
+  });
+
+  onMount(() => {
+    const ro = new ResizeObserver(resize);
+    ro.observe(container);
+    container.addEventListener('wheel', onwheel, { passive: false });
+    resize();
+    return () => {
+      alive = false;
+      ro.disconnect();
+      container.removeEventListener('wheel', onwheel);
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    };
+  });
+</script>
+
+<div
+  class="viewport"
+  bind:this={container}
+  style:cursor
+  style:touch-action={ownTouch ? 'none' : 'auto'}
+  {onpointerdown}
+  {onpointermove}
+  {onpointerup}
+  onpointercancel={onpointerup}
+  {onpointerleave}
+  {ondblclick}
+  oncontextmenu={(e) => captureInput && e.preventDefault()}
+  role="application"
+  aria-label="DrawBox canvas"
+>
+  <canvas class="layer" bind:this={staticCanvas}></canvas>
+  {#if interactiveLayer}
+    <canvas class="layer" bind:this={interactiveCanvas}></canvas>
+  {/if}
+  {@render children?.()}
+</div>
+
+<style>
+  .viewport {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+</style>

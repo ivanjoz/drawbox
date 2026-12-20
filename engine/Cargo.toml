@@ -1,0 +1,26 @@
+[package]
+name = "drawbox-engine"
+version = "0.1.0"
+edition = "2024"
+description = "DrawBox core engine: scene state, spatial index, anchors, draw-to-shape, history and colbin persistence"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+rstar = "0.12"
+kurbo = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pinned by rev, as the colbin README recommends (its tags track the Go module).
+colbin = { git = "https://github.com/ivanjoz/colbin", rev = "ccc4338c92a59561b37c31ae4ac15cd1cfb615c3", default-features = false, features = ["std", "derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O3", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
