@@ -4,6 +4,7 @@
 //! Nodes and edges share one id space (ids start at 1; `0` means "none"), so a
 //! selection, a hover target or a history delta can name either with a bare id.
 
+use crate::shapes;
 use colbin::Colbin;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -44,6 +45,13 @@ pub enum NodeKind {
     Freedraw = 4,
     /// A raster picture; `Node::image` names its `ImageFile`.
     Image = 5,
+    /// A monochrome SVG icon (`Node::image` names its `ImageFile`), drawn in
+    /// the stroke colour; the label is a caption below it.
+    Icon = 6,
+    /// A grid of text cells (`Node::cells`, `col_widths`, `row_heights`).
+    Table = 7,
+    /// A preset outline from the shape library (`Node::shape`, see `shapes`).
+    Polygon = 8,
 }
 
 impl NodeKind {
@@ -54,17 +62,61 @@ impl NodeKind {
             3 => NodeKind::Text,
             4 => NodeKind::Freedraw,
             5 => NodeKind::Image,
+            6 => NodeKind::Icon,
+            7 => NodeKind::Table,
+            8 => NodeKind::Polygon,
             _ => NodeKind::Rect,
         }
     }
     /// Shapes that expose the 8 anchors and accept arrow bindings.
     pub fn connectable(self) -> bool {
-        matches!(self, NodeKind::Rect | NodeKind::Diamond | NodeKind::Ellipse | NodeKind::Image)
+        matches!(
+            self,
+            NodeKind::Rect
+                | NodeKind::Diamond
+                | NodeKind::Ellipse
+                | NodeKind::Image
+                | NodeKind::Icon
+                | NodeKind::Table
+                | NodeKind::Polygon
+        )
     }
     /// Shapes whose background colour can be set.
     pub fn fillable(self) -> bool {
-        matches!(self, NodeKind::Rect | NodeKind::Diamond | NodeKind::Ellipse | NodeKind::Text)
+        matches!(
+            self,
+            NodeKind::Rect | NodeKind::Diamond | NodeKind::Ellipse | NodeKind::Text | NodeKind::Table | NodeKind::Polygon
+        )
     }
+    /// Shapes that show an `ImageFile` (saved with the document).
+    pub fn uses_file(self) -> bool {
+        matches!(self, NodeKind::Image | NodeKind::Icon)
+    }
+}
+
+/// Line height of rendered text, × font size (`LINE_HEIGHT` in protocol.ts).
+pub const LINE_HEIGHT: f32 = 1.25;
+/// Gap between an icon and its caption.
+pub const ICON_LABEL_GAP: f32 = 6.0;
+/// How far an icon's caption box reaches past the icon on each side.
+pub const ICON_LABEL_OVERHANG: f32 = 40.0;
+/// Smallest column width / row height a table divider can be dragged to.
+pub const TABLE_MIN_CELL: f32 = 12.0;
+
+/// `n + 1` grid lines from `start` to `start + len`, split by `fractions`.
+fn grid_lines(start: f32, len: f32, fractions: &[f32]) -> Vec<f32> {
+    let mut lines = Vec::with_capacity(fractions.len() + 1);
+    let mut at = start;
+    lines.push(at);
+    for f in fractions {
+        at += f * len;
+        lines.push(at);
+    }
+    // The last line is exactly the far edge, whatever the rounding.
+    if let Some(last) = lines.last_mut() {
+        *last = start + len;
+    }
+    lines
 }
 
 /// The encoded bytes of a picture (PNG, JPEG, WebP or GIF). Stored once per
@@ -193,6 +245,45 @@ pub struct Node {
     /// `TEXT_ALIGN_*`; 0 = the kind's default (left for text, centre for shapes).
     #[cb(22)]
     pub text_align: u8,
+    /// Table only: cell texts, row by row (`rows × cols` entries).
+    #[cb(23)]
+    pub cells: Vec<String>,
+    /// Table only: column widths as fractions of `w` (they add up to 1).
+    #[cb(24)]
+    pub col_widths: Vec<f32>,
+    /// Table only: row heights as fractions of `h` (they add up to 1).
+    #[cb(25)]
+    pub row_heights: Vec<f32>,
+    /// Clockwise rotation in radians about the box centre. `x, y, w, h` and
+    /// every other geometry field describe the unrotated box.
+    #[cb(26)]
+    pub angle: f32,
+    /// Polygon only: which preset outline it draws (`shapes::*`).
+    #[cb(27)]
+    pub shape: u8,
+}
+
+/// Rotates `p` by `angle` radians (clockwise on screen) about `c`.
+pub fn rotate_about(p: Pt, c: Pt, angle: f32) -> Pt {
+    if angle == 0.0 {
+        return p;
+    }
+    let (s, co) = angle.sin_cos();
+    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+    (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
+}
+
+/// Axis-aligned bounds of box `b` (`x0, y0, x1, y1`) rotated by `angle` about `c`.
+pub fn rotated_bounds(b: (f32, f32, f32, f32), c: Pt, angle: f32) -> (f32, f32, f32, f32) {
+    if angle == 0.0 {
+        return b;
+    }
+    let mut out = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in [(b.0, b.1), (b.2, b.1), (b.2, b.3), (b.0, b.3)] {
+        let q = rotate_about(p, c, angle);
+        out = (out.0.min(q.0), out.1.min(q.1), out.2.max(q.0), out.3.max(q.1));
+    }
+    out
 }
 
 /// Horizontal text alignment codes (`Node::text_align`, render list `halign` is
@@ -206,14 +297,35 @@ impl Node {
     pub fn kind(&self) -> NodeKind {
         NodeKind::from_u8(self.kind)
     }
-    pub fn bbox(&self) -> (f32, f32, f32, f32) {
+    /// The unrotated box `(x0, y0, x1, y1)`, in the node's local frame.
+    pub fn local_bbox(&self) -> (f32, f32, f32, f32) {
         (self.x, self.y, self.x + self.w, self.y + self.h)
+    }
+    /// Axis-aligned world bounds of the (possibly rotated) box.
+    pub fn bbox(&self) -> (f32, f32, f32, f32) {
+        rotated_bounds(self.local_bbox(), self.center(), self.angle)
     }
     pub fn center(&self) -> Pt {
         (self.x + self.w * 0.5, self.y + self.h * 0.5)
     }
-    pub fn world_point(&self, nx: f32, ny: f32) -> Pt {
+    /// Local (unrotated) frame -> world.
+    pub fn to_world(&self, p: Pt) -> Pt {
+        rotate_about(p, self.center(), self.angle)
+    }
+    /// World -> local (unrotated) frame.
+    pub fn to_local(&self, p: Pt) -> Pt {
+        rotate_about(p, self.center(), -self.angle)
+    }
+    /// Local point at normalized box position `(nx, ny)`.
+    pub fn local_point(&self, nx: f32, ny: f32) -> Pt {
         (self.x + self.w * nx, self.y + self.h * ny)
+    }
+    pub fn world_point(&self, nx: f32, ny: f32) -> Pt {
+        self.to_world(self.local_point(nx, ny))
+    }
+    /// A world direction for a local one (rotation only).
+    pub fn dir_to_world(&self, d: Pt) -> Pt {
+        rotate_about(d, (0.0, 0.0), self.angle)
     }
 
     /// Normalized position of anchor slot `idx`, projected onto the outline for
@@ -224,6 +336,9 @@ impl Node {
             return (0.5, 0.5);
         }
         let (ax, ay) = ANCHORS_8[idx];
+        if self.kind() == NodeKind::Polygon {
+            return shapes::anchor(self.shape, (ax, ay));
+        }
         let corner = ax != 0.5 && ay != 0.5;
         if !corner {
             return (ax, ay);
@@ -250,7 +365,7 @@ impl Node {
     pub fn text_halign(&self) -> u8 {
         match self.text_align {
             TEXT_ALIGN_LEFT | TEXT_ALIGN_CENTER | TEXT_ALIGN_RIGHT => self.text_align,
-            _ if self.kind() == NodeKind::Text => TEXT_ALIGN_LEFT,
+            _ if matches!(self.kind(), NodeKind::Text | NodeKind::Table) => TEXT_ALIGN_LEFT,
             _ => TEXT_ALIGN_CENTER,
         }
     }
@@ -280,6 +395,149 @@ impl Node {
         if boxed { self.font_size * TEXT_BG_PAD } else { 0.0 }
     }
 
+    /// Icon only: where its caption goes (`x, y, w`), centred below the icon
+    /// and wider than it. Mirrored by the edit overlay (mode 2).
+    pub fn icon_caption_origin(&self) -> (f32, f32, f32) {
+        (self.x - ICON_LABEL_OVERHANG, self.y + self.h + ICON_LABEL_GAP, self.w + 2.0 * ICON_LABEL_OVERHANG)
+    }
+
+    /// Icon only: the caption's box `(x, y, w, h)`, `None` without a caption.
+    /// The height is an estimate (Rust cannot measure text): enough for
+    /// bounds, culling and hit-testing.
+    pub fn icon_label_box(&self) -> Option<(f32, f32, f32, f32)> {
+        if self.kind() != NodeKind::Icon || self.label.is_empty() {
+            return None;
+        }
+        let (x, y, w) = self.icon_caption_origin();
+        let fs = self.font_size.max(1.0);
+        let per_line = (w / (fs * 0.55)).max(1.0);
+        let lines: f32 = self.label.split('\n').map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0)).sum();
+        Some((x, y, w, lines * fs * LINE_HEIGHT))
+    }
+
+    /// Bounding box of everything the node paints (an icon's caption included).
+    pub fn visual_bbox(&self) -> (f32, f32, f32, f32) {
+        let (x0, y0, x1, y1) = self.local_bbox();
+        let p = self.text_bg_pad();
+        let b = (x0 - p, y0 - p, x1 + p, y1 + p);
+        let b = match self.icon_label_box() {
+            Some((x, y, w, h)) => (b.0.min(x), b.1.min(y), b.2.max(x + w), b.3.max(y + h)),
+            None => b,
+        };
+        rotated_bounds(b, self.center(), self.angle)
+    }
+
+    // ----- tables -----
+
+    /// `(rows, cols)` of a table.
+    pub fn table_dims(&self) -> (usize, usize) {
+        (self.row_heights.len(), self.col_widths.len())
+    }
+
+    /// World x of each column line, left edge to right edge (`cols + 1`).
+    pub fn table_col_lines(&self) -> Vec<f32> {
+        grid_lines(self.x, self.w, &self.col_widths)
+    }
+
+    /// World y of each row line, top edge to bottom edge (`rows + 1`).
+    pub fn table_row_lines(&self) -> Vec<f32> {
+        grid_lines(self.y, self.h, &self.row_heights)
+    }
+
+    /// Box `(x, y, w, h)` of cell `idx` (row-major).
+    pub fn table_cell_rect(&self, idx: usize) -> Option<(f32, f32, f32, f32)> {
+        let (rows, cols) = self.table_dims();
+        if cols == 0 || idx >= rows * cols {
+            return None;
+        }
+        let (r, c) = (idx / cols, idx % cols);
+        let (xs, ys) = (self.table_col_lines(), self.table_row_lines());
+        Some((xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r]))
+    }
+
+    /// Index of the cell under world point `p`, if any.
+    pub fn table_cell_at(&self, p: Pt) -> Option<usize> {
+        let p = self.to_local(p);
+        let (xs, ys) = (self.table_col_lines(), self.table_row_lines());
+        let c = xs.windows(2).position(|s| p.0 >= s[0] && p.0 <= s[1])?;
+        let r = ys.windows(2).position(|s| p.1 >= s[0] && p.1 <= s[1])?;
+        Some(r * self.col_widths.len() + c)
+    }
+
+    /// Text of cell `idx` ("" past the end of a malformed table).
+    pub fn table_cell(&self, idx: usize) -> &str {
+        self.cells.get(idx).map(String::as_str).unwrap_or("")
+    }
+
+    /// Appends a column (`col`) or a row the size of an average one; the
+    /// table grows so existing cells keep their size.
+    pub fn table_add_line(&mut self, col: bool) {
+        let at = if col { self.col_widths.len() } else { self.row_heights.len() };
+        self.table_insert_line(col, at);
+    }
+
+    /// Inserts an empty column (`col`) or row, the size of an average one,
+    /// before line `at` (clamped; `at == count` appends). The table grows so
+    /// existing cells keep their size.
+    pub fn table_insert_line(&mut self, col: bool, at: usize) {
+        let (rows, cols) = self.table_dims();
+        let (fractions, len) = if col { (&mut self.col_widths, &mut self.w) } else { (&mut self.row_heights, &mut self.h) };
+        let at = at.min(fractions.len());
+        let added = *len / fractions.len().max(1) as f32;
+        let grown = *len + added;
+        for f in fractions.iter_mut() {
+            *f *= *len / grown;
+        }
+        fractions.insert(at, added / grown);
+        *len = grown;
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.resize(rows * cols, String::new());
+        self.cells = if col {
+            let at = at.min(cols);
+            cells
+                .chunks(cols.max(1))
+                .flat_map(|row| row[..at].iter().cloned().chain([String::new()]).chain(row[at..].iter().cloned()))
+                .collect()
+        } else {
+            let split = at.min(rows) * cols;
+            let tail = cells.split_off(split);
+            cells.into_iter().chain(std::iter::repeat_n(String::new(), cols)).chain(tail).collect()
+        };
+    }
+
+    /// Removes the last column (`col`) or row and shrinks the table by its
+    /// size. A table keeps at least one of each.
+    pub fn table_remove_line(&mut self, col: bool) {
+        let at = if col { self.col_widths.len() } else { self.row_heights.len() };
+        self.table_remove_line_at(col, at.saturating_sub(1));
+    }
+
+    /// Removes column (`col`) or row `at` and shrinks the table by its size.
+    /// A table keeps at least one of each; an out-of-range `at` is ignored.
+    pub fn table_remove_line_at(&mut self, col: bool, at: usize) {
+        let (rows, cols) = self.table_dims();
+        let count = if col { cols } else { rows };
+        if count <= 1 || at >= count {
+            return;
+        }
+        let (fractions, len) = if col { (&mut self.col_widths, &mut self.w) } else { (&mut self.row_heights, &mut self.h) };
+        let removed = fractions.remove(at);
+        let shrunk = (*len * (1.0 - removed)).max(1.0);
+        let rest: f32 = fractions.iter().sum::<f32>().max(1e-6);
+        for f in fractions.iter_mut() {
+            *f /= rest;
+        }
+        *len = shrunk;
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.resize(rows * cols, String::new());
+        self.cells = if col {
+            cells.chunks(cols).flat_map(|row| row[..at].iter().chain(&row[at + 1..]).cloned()).collect()
+        } else {
+            cells.drain(at * cols..(at + 1) * cols);
+            cells
+        };
+    }
+
     /// Corner radius of a rounded rectangle (0 for every other shape).
     /// Excalidraw's adaptive radius: 25% of the short side, capped at 32.
     pub fn corner_radius(&self) -> f32 {
@@ -291,7 +549,12 @@ impl Node {
     /// drawn shape). Resolved at read time, so bindings stay normalized and
     /// keep hugging the arc as the shape is resized.
     pub fn outline_point(&self, nx: f32, ny: f32) -> Pt {
-        let p = self.world_point(nx, ny);
+        self.to_world(self.local_outline_point(nx, ny))
+    }
+
+    /// `outline_point` in the local (unrotated) frame.
+    fn local_outline_point(&self, nx: f32, ny: f32) -> Pt {
+        let p = self.local_point(nx, ny);
         let r = self.corner_radius();
         if r <= 0.0 {
             return p;
@@ -307,16 +570,22 @@ impl Node {
         (cx + dx / d * r, cy + dy / d * r)
     }
 
-    /// Approximate signed distance from `p` to the shape outline (world units):
+    /// Approximate signed distance from world point `p` to the shape outline:
     /// negative inside, positive outside. Exact for rects and diamonds, a
     /// first-order estimate for ellipses (accurate near the outline).
     pub fn outline_distance(&self, p: Pt) -> f32 {
+        let p = self.to_local(p);
         let (cx, cy) = self.center();
         let a = (self.w * 0.5).max(0.5);
         let b = (self.h * 0.5).max(0.5);
         let (dx, dy) = ((p.0 - cx).abs(), (p.1 - cy).abs());
         match self.kind() {
             NodeKind::Diamond => (dx / a + dy / b - 1.0) / (1.0 / (a * a) + 1.0 / (b * b)).sqrt(),
+            NodeKind::Polygon => {
+                let pts = self.polygon_local_points();
+                let d = shapes::outline_dist(p, &pts);
+                if shapes::inside(p, &pts) { -d } else { d }
+            }
             NodeKind::Ellipse => {
                 let g = (dx / (a * a)).hypot(dy / (b * b));
                 if g < 1e-6 {
@@ -334,8 +603,14 @@ impl Node {
 
     /// Precise point-in-shape test (world units, `pad` grows the shape).
     pub fn contains(&self, p: Pt, pad: f32) -> bool {
+        let p = self.to_local(p);
+        // An icon's caption is part of it: clicking the text selects the icon.
+        if let Some((x, y, w, h)) = self.icon_label_box()
+            && p.0 >= x - pad && p.0 <= x + w + pad && p.1 >= y - pad && p.1 <= y + h + pad {
+            return true;
+        }
         let pad = pad + self.text_bg_pad();
-        let (x0, y0, x1, y1) = self.bbox();
+        let (x0, y0, x1, y1) = self.local_bbox();
         if p.0 < x0 - pad || p.0 > x1 + pad || p.1 < y0 - pad || p.1 > y1 + pad {
             return false;
         }
@@ -347,9 +622,13 @@ impl Node {
         match self.kind() {
             NodeKind::Diamond => dx.abs() + dy.abs() <= 1.0,
             NodeKind::Ellipse => dx * dx + dy * dy <= 1.0,
+            NodeKind::Polygon => {
+                let pts = self.polygon_local_points();
+                shapes::inside(p, &pts) || (pad > 0.0 && shapes::outline_dist(p, &pts) <= pad)
+            }
             NodeKind::Freedraw => {
                 // Hit the stroke, not the bbox.
-                let pts = self.freedraw_world_points();
+                let pts = self.freedraw_local_points();
                 let tol = pad + self.stroke_width;
                 pts.windows(2).any(|s| dist_to_segment(p, s[0], s[1]) <= tol)
                     || (pts.len() == 1 && dist(p, pts[0]) <= tol)
@@ -358,23 +637,53 @@ impl Node {
         }
     }
 
-    pub fn freedraw_world_points(&self) -> Vec<Pt> {
+    /// Polygon only: its outline in the local (unrotated) frame.
+    pub fn polygon_local_points(&self) -> Vec<Pt> {
+        shapes::outline(self.shape).into_iter().map(|(nx, ny)| self.local_point(nx, ny)).collect()
+    }
+
+    /// Polygon only: its detail strokes (e.g. a cylinder's rim) in the local frame.
+    pub fn polygon_local_details(&self) -> Vec<Vec<Pt>> {
+        if self.kind() != NodeKind::Polygon {
+            return Vec::new();
+        }
+        shapes::details(self.shape)
+            .into_iter()
+            .map(|s| s.into_iter().map(|(nx, ny)| self.local_point(nx, ny)).collect())
+            .collect()
+    }
+
+    /// Box `(x, y, w, h)` a shape's label is laid out in (local frame): the
+    /// whole box, or for a library shape the part of it inside the outline.
+    pub fn label_rect(&self) -> (f32, f32, f32, f32) {
+        if self.kind() != NodeKind::Polygon {
+            return (self.x, self.y, self.w, self.h);
+        }
+        let (x0, y0, x1, y1) = shapes::label_box(self.shape);
+        let (a, b) = (self.local_point(x0, y0), self.local_point(x1, y1));
+        (a.0, a.1, b.0 - a.0, b.1 - a.1)
+    }
+
+    /// A freehand stroke's points in the local (unrotated) frame.
+    pub fn freedraw_local_points(&self) -> Vec<Pt> {
         self.points
             .as_chunks::<2>().0.iter()
             .map(|c| {
-                self.world_point(c[0] as f32 / 65535.0, c[1] as f32 / 65535.0)
+                self.local_point(c[0] as f32 / 65535.0, c[1] as f32 / 65535.0)
             })
             .collect()
     }
 
-    /// How far `p` is inside the drawn shape (positive inside, ≤ 0 outside).
-    /// Unlike `outline_distance` it follows a rounded rectangle's arcs, so a
-    /// path leaving a rounded corner is not mistaken for one cutting through.
+    /// How far world point `p` is inside the drawn shape (positive inside,
+    /// ≤ 0 outside). Unlike `outline_distance` it follows a rounded
+    /// rectangle's arcs, so a path leaving a rounded corner is not mistaken
+    /// for one cutting through.
     fn inside_depth(&self, p: Pt) -> f32 {
         let r = self.corner_radius();
         if r <= 0.0 {
             return -self.outline_distance(p);
         }
+        let p = self.to_local(p);
         let (cx, cy) = self.center();
         let qx = (p.0 - cx).abs() - (self.w * 0.5 - r);
         let qy = (p.1 - cy).abs() - (self.h * 0.5 - r);
@@ -583,7 +892,7 @@ fn endpoint_dir(node: Option<&Node>, nx: f32, ny: f32, at: Pt, toward: Pt) -> Pt
         if dx.abs() > 0.01 || dy.abs() > 0.01 {
             let (dx, dy) = (dx * n.w.max(1.0), dy * n.h.max(1.0));
             let l = (dx * dx + dy * dy).sqrt();
-            return (dx / l, dy / l);
+            return n.dir_to_world((dx / l, dy / l));
         }
     }
     let (dx, dy) = (toward.0 - at.0, toward.1 - at.1);
@@ -715,7 +1024,7 @@ impl Scene {
             });
         };
         for n in self.nodes.values() {
-            let (x0, y0, x1, y1) = n.bbox();
+            let (x0, y0, x1, y1) = n.visual_bbox();
             add(x0, y0, x1, y1);
         }
         for e in self.edges.values() {
@@ -1004,6 +1313,51 @@ mod tests {
 
     fn rect(rounded: bool) -> Node {
         Node { id: 1, kind: NodeKind::Rect as u8, x: 0.0, y: 0.0, w: 200.0, h: 100.0, rounded, ..Default::default() }
+    }
+
+    /// 2×3 table with cells "a".."f", 300×100.
+    fn table() -> Node {
+        Node {
+            id: 1,
+            kind: NodeKind::Table as u8,
+            w: 300.0,
+            h: 100.0,
+            cells: ["a", "b", "c", "d", "e", "f"].map(String::from).to_vec(),
+            col_widths: vec![1.0 / 3.0; 3],
+            row_heights: vec![0.5; 2],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn table_removes_a_middle_column_and_row() {
+        let mut t = table();
+        t.table_remove_line_at(true, 1);
+        assert_eq!(t.table_dims(), (2, 2));
+        assert_eq!(t.cells, ["a", "c", "d", "f"]);
+        assert!((t.w - 200.0).abs() < 1e-3);
+        t.table_remove_line_at(false, 0);
+        assert_eq!(t.cells, ["d", "f"]);
+        assert!((t.h - 50.0).abs() < 1e-3);
+        // The last row stays; out-of-range indices are ignored.
+        t.table_remove_line_at(false, 0);
+        t.table_remove_line_at(true, 5);
+        assert_eq!(t.cells, ["d", "f"]);
+    }
+
+    #[test]
+    fn table_inserts_a_column_and_row_in_place() {
+        let mut t = table();
+        t.table_insert_line(true, 1);
+        assert_eq!(t.table_dims(), (2, 4));
+        assert_eq!(t.cells, ["a", "", "b", "c", "d", "", "e", "f"]);
+        assert!((t.w - 400.0).abs() < 1e-3);
+        t.table_insert_line(false, 0);
+        assert_eq!(t.table_dims(), (3, 4));
+        assert_eq!(&t.cells[..4], ["", "", "", ""]);
+        assert_eq!(&t.cells[4..], ["a", "", "b", "c", "d", "", "e", "f"]);
+        let sum: f32 = t.col_widths.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4);
     }
 
     #[test]

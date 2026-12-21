@@ -7,8 +7,13 @@ export const icons: Record<string, string> = {
   ellipse: '<ellipse cx="12" cy="12" rx="9" ry="6.5"/>',
   arrow: '<path d="M5 19L19 5M10 5h9v9"/>',
   line: '<path d="M5 19L19 5"/>',
-  pen: '<path d="M4 20c2-1 3-4 5-4s2 3 4 3 3-6 7-12"/><path d="M17 4l3 3"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
+  drawShape: '<path d="M3 19c1.5-2.5 3-2.5 4.5-.5s3 2 4.5-.5"/><rect x="12" y="3.5" width="8.5" height="8.5" rx="1.5"/><path d="M8.5 14.5l2.5-2.5"/>',
+  shapes: '<circle cx="7" cy="7" r="3"/><rect x="14" y="4" width="6" height="6" rx="1"/><path d="M7 13.5l3.5 6.5h-7z"/><path d="M17 14v6M14 17h6"/>',
+  // A smiley: the icon library (pictograms), as opposed to geometric shapes.
+  iconLibrary: '<circle cx="12" cy="12" r="9"/><path d="M9 10h.01M15 10h.01" stroke-width="2.5"/><path d="M8.5 14.5a4.5 4.5 0 007 0"/>',
+  table: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 10h18M3 14.5h18M9 5v14M15 5v14"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
   eraser: '<path d="M8 20h12M4.5 15.5l9-9a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L13 19H8.5z"/><path d="M9 11l5 5"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>',
   redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/>',
@@ -16,6 +21,8 @@ export const icons: Record<string, string> = {
   minus: '<path d="M5 12h14"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   settings:
     '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>',
@@ -54,4 +61,11 @@ export const icons: Record<string, string> = {
   thin: '<path d="M4 12h16" stroke-width="1"/>',
   medium: '<path d="M4 12h16" stroke-width="2.5"/>',
   bold: '<path d="M4 12h16" stroke-width="4.5"/>',
+  // Context menu
+  rowAbove: '<rect x="4" y="12" width="16" height="8" rx="1"/><path d="M12 3v6M9 6h6"/>',
+  rowBelow: '<rect x="4" y="4" width="16" height="8" rx="1"/><path d="M12 15v6M9 18h6"/>',
+  colLeft: '<rect x="12" y="4" width="8" height="16" rx="1"/><path d="M3 12h6M6 9v6"/>',
+  colRight: '<rect x="4" y="4" width="8" height="16" rx="1"/><path d="M15 12h6M18 9v6"/>',
+  rowDelete: '<rect x="4" y="8" width="16" height="8" rx="1"/><path d="M10 10l4 4M14 10l-4 4"/>',
+  colDelete: '<rect x="8" y="4" width="8" height="16" rx="1"/><path d="M10 10l4 4M14 10l-4 4"/>',
 };

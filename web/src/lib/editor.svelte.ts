@@ -3,6 +3,7 @@
 // from the engine after frames that flag a change, never per pointer move.
 
 import type { Engine } from './engine';
+import { iconSize, iconSvg, type IconDef } from './iconify';
 import {
   DIRTY_CAMERA,
   DIRTY_HISTORY,
@@ -32,6 +33,9 @@ export interface SelectionInfo {
   textAlign: number;
   /** Bitmask of selected item kinds: `1 << NodeKind` per node kind, plus `SEL_EDGE` / `SEL_EDGE_LABEL`. */
   kinds: number;
+  /** Size of the first selected item when it is a table (0 otherwise). */
+  tableRows: number;
+  tableCols: number;
 }
 
 export interface TextEditState {
@@ -40,8 +44,10 @@ export interface TextEditState {
   w: number;
   h: number;
   fontSize: number;
-  /** 0 free-standing text node, 1 shape/edge label. */
+  /** 0 free-standing text node, 1 label centred in the box, 2 caption hanging from the box top (icons). */
   mode: number;
+  /** Table cell being edited (row-major), -1 for anything else. */
+  cell: number;
   /** Text colour, 0xRRGGBB. */
   color: number;
   /** 0 left, 1 centre, 2 right. */
@@ -69,9 +75,16 @@ export class EditorController {
   readonly engine: Engine;
   /** Set by the canvas once mounted. */
   requestRender: () => void = () => {};
+  /** Centre of the visible canvas in viewport CSS px (set by the editor). */
+  viewportCenter: () => [number, number] = () => [0, 0];
 
   tool = $state<ToolId>(0);
-  autoShape = $state(true);
+  /** Icon library search text (kept while the tool is switched away). */
+  iconQuery = $state('');
+  /** `[rows, cols]` of tables the Table tool draws on the canvas. */
+  tableDims = $state<[number, number]>([3, 3]);
+  /** Shape library preset the Polygon tool draws on the canvas (engine `shapes::*`). */
+  polygonShape = $state(0);
   sel = $state<SelectionInfo>() as SelectionInfo;
   canUndo = $state(false);
   canRedo = $state(false);
@@ -99,9 +112,36 @@ export class EditorController {
     this.tool = t;
   }
 
-  setAutoShape(on: boolean): void {
-    this.engine.set_auto_shape(on);
-    this.autoShape = on;
+  /** Adds `icon` centred at `at` (viewport CSS px; default: the visible centre) and selects it. */
+  insertIcon(icon: IconDef, at?: [number, number]): void {
+    const [w, h] = iconSize(icon);
+    const [sx, sy] = at ?? this.viewportCenter();
+    this.act((e) => e.add_icon(iconSvg(icon), w, h, sx, sy));
+    this.refreshSelection();
+  }
+
+  /** Adds a `rows × cols` table at the visible centre and selects it. */
+  insertTable(rows: number, cols: number): void {
+    this.setTableDims(rows, cols);
+    const [sx, sy] = this.viewportCenter();
+    this.act((e) => e.add_table(rows, cols, sx, sy));
+    this.refreshSelection();
+  }
+
+  /**
+   * Adds library shape `shape` centred at `at` (viewport CSS px; default: the
+   * visible centre) and selects it; it also becomes the Polygon tool's shape.
+   */
+  insertPolygon(shape: number, at?: [number, number]): void {
+    const [sx, sy] = at ?? this.viewportCenter();
+    this.act((e) => e.add_polygon(shape, sx, sy));
+    this.polygonShape = this.engine.polygon_shape();
+    this.refreshSelection();
+  }
+
+  setTableDims(rows: number, cols: number): void {
+    this.engine.set_table_dims(rows, cols);
+    this.tableDims = [rows, cols];
   }
 
   refreshSelection(): void {
@@ -133,7 +173,7 @@ export class EditorController {
       x: g[0], y: g[1], w: g[2], h: g[3], fontSize: g[4], mode: g[5], color: g[6], nodeId: g[7], text,
       wrap: g[8] === 1, minH: g[9], clickX: g[10], clickY: g[11],
       bgRgb: g[12], bgAlpha: g[13], rounded: g[14] === 1,
-      halign: g[15], borderRgb: g[16], borderAlpha: g[17], borderWidth: g[18],
+      halign: g[15], borderRgb: g[16], borderAlpha: g[17], borderWidth: g[18], cell: g[19],
     };
   }
 }

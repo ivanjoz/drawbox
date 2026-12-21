@@ -6,16 +6,27 @@ import { Engine, loadEngine, wasmMemory } from '../engine';
 import { drawRenderList, type Ctx } from './renderer';
 import { FONT_FAMILY } from './protocol';
 import { loadImage } from './images';
+import { LIGHT, type Palette } from './themeColors';
+
+/**
+ * `palette`: display colours to export in (default LIGHT, the stored ones).
+ * `background`: CSS colour or 'transparent'; defaults to the palette's canvas.
+ */
+interface ExportOptions {
+  padding?: number;
+  background?: string;
+  palette?: Palette;
+}
 
 interface Prepared {
   buf: Float32Array;
   strings: string[];
   width: number;
   height: number;
-  images: (id: string) => HTMLImageElement | null;
+  images: (id: string, tint?: number) => HTMLImageElement | null;
 }
 
-async function prepare(doc: Uint8Array, padding: number, render: (p: Prepared) => void): Promise<void> {
+async function prepare(doc: Uint8Array, padding: number, palette: Palette, render: (p: Prepared) => void): Promise<void> {
   await loadEngine();
   const engine = Engine.new_viewer(false, false, false);
   try {
@@ -26,43 +37,59 @@ async function prepare(doc: Uint8Array, padding: number, render: (p: Prepared) =
     engine.set_viewport(width, height);
     engine.fit_view(padding);
     // Decode every picture first: the export is drawn in one pass.
-    const ids = engine.image_ids();
-    const decoded = await Promise.all(ids.map((id) => loadImage(id, engine)));
-    const pictures = new Map(ids.map((id, k) => [id, decoded[k]]));
+    // Icons, once per colour they are drawn in ("<id>|<rgb>"), as the
+    // renderer will ask for them: in the palette's display colour.
+    const refs: [string, number | undefined][] = [
+      ...engine.image_ids().map((id): [string, undefined] => [id, undefined]),
+      ...engine.icon_refs().map((r): [string, number] => {
+        const [id, rgb] = r.split('|');
+        return [id, palette.map(Number(rgb))];
+      }),
+    ];
+    const decoded = await Promise.all(refs.map(([id, tint]) => loadImage(id, engine, tint)));
+    const key = (id: string, tint?: number) => (tint === undefined ? id : `${id}|${tint}`);
+    const pictures = new Map(refs.map(([id, tint], k) => [key(id, tint), decoded[k]]));
     engine.build_static();
     // Copy out: the view into wasm memory is only valid until the next allocation.
     const buf = new Float32Array(wasmMemory().buffer, engine.static_ptr(), engine.static_len()).slice();
-    render({ buf, strings: engine.static_strings(), width, height, images: (id) => pictures.get(id) ?? null });
+    const images = (id: string, tint?: number) => pictures.get(key(id, tint)) ?? null;
+    render({ buf, strings: engine.static_strings(), width, height, images });
   } finally {
     engine.free();
   }
 }
 
-export async function exportPng(doc: Uint8Array, opts: { scale?: number; padding?: number; background?: string } = {}): Promise<Blob> {
+export async function exportPng(doc: Uint8Array, opts: ExportOptions & { scale?: number } = {}): Promise<Blob> {
   const scale = opts.scale ?? 2;
+  const palette = opts.palette ?? LIGHT;
   let canvas!: HTMLCanvasElement;
-  await prepare(doc, opts.padding ?? 32, ({ buf, strings, width, height, images }) => {
+  await prepare(doc, opts.padding ?? 32, palette, ({ buf, strings, width, height, images }) => {
     canvas = document.createElement('canvas');
     canvas.width = width * scale;
     canvas.height = height * scale;
     const ctx = canvas.getContext('2d')!;
     if (opts.background !== 'transparent') {
-      ctx.fillStyle = opts.background ?? '#ffffff';
+      ctx.fillStyle = opts.background ?? palette.canvasBg;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    drawRenderList(ctx, buf, strings, { dpr: scale, width, height, images });
+    drawRenderList(ctx, buf, strings, { dpr: scale, width, height, images, palette });
   });
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png'),
   );
 }
 
-export async function exportSvg(doc: Uint8Array, opts: { padding?: number; background?: string } = {}): Promise<string> {
+/** SVG markup. Transparent unless `background` (or a non-LIGHT `palette`) gives it one. */
+export async function exportSvg(doc: Uint8Array, opts: ExportOptions = {}): Promise<string> {
+  const palette = opts.palette ?? LIGHT;
+  // Kept transparent by default in the light theme, as before; a dark export
+  // needs its background or the light ink would vanish on a white page.
+  const background = opts.background ?? (opts.palette && opts.palette !== LIGHT ? palette.canvasBg : undefined);
   let svg = '';
-  await prepare(doc, opts.padding ?? 32, ({ buf, strings, width, height, images }) => {
+  await prepare(doc, opts.padding ?? 32, palette, ({ buf, strings, width, height, images }) => {
     const ctx = new SvgContext();
-    drawRenderList(ctx, buf, strings, { dpr: 1, width, height, images });
-    const bg = opts.background && opts.background !== 'transparent' ? `<rect width="100%" height="100%" fill="${opts.background}"/>` : '';
+    drawRenderList(ctx, buf, strings, { dpr: 1, width, height, images, palette });
+    const bg = background && background !== 'transparent' ? `<rect width="100%" height="100%" fill="${esc(background)}"/>` : '';
     svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
       bg +

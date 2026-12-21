@@ -1,7 +1,7 @@
 //! Persistence: `colbin` binary (hybrid row-columnar — 8+ nodes/edges are
 //! transposed into bit-packed columns) plus Base64URL and debug JSON.
 
-use crate::state::{Edge, ImageFile, Node, NodeKind, Scene};
+use crate::state::{Edge, ImageFile, Node, Scene};
 use colbin::Colbin;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,7 @@ impl DrawBoxDocument {
         nodes.sort_by_key(|n| n.id);
         edges.sort_by_key(|e| e.id);
         let mut ids: Vec<&String> =
-            nodes.iter().filter(|n| n.kind() == NodeKind::Image).map(|n| &n.image).collect();
+            nodes.iter().filter(|n| n.kind().uses_file()).map(|n| &n.image).collect();
         ids.sort();
         ids.dedup();
         let files = ids.into_iter().filter_map(|id| scene.files.get(id).cloned()).collect();
@@ -133,6 +133,7 @@ pub mod serde_base64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::NodeKind;
 
     fn sample_scene(n: u32) -> Scene {
         let mut s = Scene::default();
@@ -152,6 +153,9 @@ mod tests {
                     label: format!("Node {i}"),
                     font_size: 20.0,
                     points: if i == 2 { vec![0, 65535, 32000, 100] } else { vec![] },
+                    cells: if i == 3 { vec!["Id".into(), String::new(), "ñandú".into(), "2".into()] } else { vec![] },
+                    col_widths: if i == 3 { vec![0.25, 0.75] } else { vec![] },
+                    row_heights: if i == 3 { vec![0.5, 0.5] } else { vec![] },
                     ..Default::default()
                 },
             );

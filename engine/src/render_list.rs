@@ -20,6 +20,10 @@ pub const OP_ARROWHEAD: f32 = 9.0; // tip_x, tip_y, angle, size, filled(0 open w
 pub const OP_TEXT: f32 = 10.0; // string_idx, x, y, w, h, font_size, align(0 top-left, 1 centered, 2 centered+halo)
 pub const OP_CIRCLE: f32 = 11.0; // cx, cy, r
 pub const OP_IMAGE: f32 = 12.0; // string_idx (ImageFile id), x, y, w, h, radius
+pub const OP_ICON: f32 = 13.0; // string_idx (ImageFile id of an SVG), x, y, w, h — tinted with the stroke colour
+/// cx, cy, angle: the following ops are rotated by `angle` radians about
+/// (cx, cy) until the next `ROTATE` (angle 0 restores the plain camera).
+pub const OP_ROTATE: f32 = 14.0;
 
 pub const POLY_CLOSED: f32 = 1.0;
 pub const POLY_SMOOTH: f32 = 2.0;
@@ -134,6 +138,18 @@ impl RenderList {
         let idx = self.strings.len() as f32;
         self.strings.push(file_id.to_string());
         self.buf.extend_from_slice(&[OP_IMAGE, idx, x, y, w, h, radius]);
+    }
+
+    /// An SVG icon stretched over the box; JS replaces its `currentColor`
+    /// with the current style's stroke colour.
+    pub fn icon(&mut self, file_id: &str, x: f32, y: f32, w: f32, h: f32) {
+        let idx = self.strings.len() as f32;
+        self.strings.push(file_id.to_string());
+        self.buf.extend_from_slice(&[OP_ICON, idx, x, y, w, h]);
+    }
+
+    pub fn rotate(&mut self, cx: f32, cy: f32, angle: f32) {
+        self.buf.extend_from_slice(&[OP_ROTATE, cx, cy, angle]);
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32) {

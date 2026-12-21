@@ -13,9 +13,11 @@ import {
   OP_DIAMOND,
   OP_ELLIPSE,
   OP_GRID,
+  OP_ICON,
   OP_IMAGE,
   OP_POLY,
   OP_RECT,
+  OP_ROTATE,
   OP_STYLE,
   OP_TEXT,
   OP_TRANSFORM,
@@ -23,6 +25,7 @@ import {
   POLY_SMOOTH,
 } from './protocol';
 import * as sketch from './sketch';
+import { LIGHT, type Palette } from './themeColors';
 
 /** The subset of CanvasRenderingContext2D the renderer relies on. */
 export type Ctx = Pick<
@@ -68,8 +71,14 @@ export interface RenderOptions {
   /** Viewport size in CSS pixels (used to clip the grid). */
   width: number;
   height: number;
-  /** Decoded picture for an image file id, or null while it loads (see images.ts). */
-  images?: (id: string) => HTMLImageElement | null;
+  /**
+   * Decoded picture for an image file id, or null while it loads (see
+   * images.ts). `tint` (0xRRGGBB) asks for an SVG icon with its
+   * `currentColor` replaced by that colour.
+   */
+  images?: (id: string, tint?: number) => HTMLImageElement | null;
+  /** Display colours (themeColors.ts); LIGHT (as stored) when omitted, e.g. for export. */
+  palette?: Palette;
 }
 
 function rgba(rgb: number, a: number): string {
@@ -112,6 +121,21 @@ export function wrapLines(ctx: Pick<Ctx, 'measureText'>, text: string, maxWidth:
   return wrapRanges(ctx, text, maxWidth).map(([s, e]) => text.slice(s, e));
 }
 
+/**
+ * Offset from the top of a `LINE_HEIGHT` line box to its alphabetic baseline,
+ * placed the way CSS does it (half-leading around the font's ascent + descent).
+ * Drawing with this instead of `textBaseline = 'middle'` keeps canvas text on
+ * exactly the same pixels as the `<textarea>` editor overlay — otherwise the
+ * text visibly jumps when editing starts, by an amount that depends on the
+ * font's metrics. `ctx.font` must already be set.
+ */
+function baselineOffset(ctx: Pick<Ctx, 'measureText'>, fs: number): number {
+  const m = ctx.measureText('');
+  const ascent = m.fontBoundingBoxAscent ?? fs * 0.8;
+  const descent = m.fontBoundingBoxDescent ?? fs * 0.2;
+  return (fs * LINE_HEIGHT - ascent - descent) / 2 + ascent;
+}
+
 let measureCtx: CanvasRenderingContext2D | null = null;
 /** Measures multi-line text at `fontSize` (no wrapping): `{ w, h }`. */
 export function measureText(text: string, fontSize: number): { w: number; h: number } {
@@ -124,11 +148,13 @@ export function measureText(text: string, fontSize: number): { w: number; h: num
 
 export function drawRenderList(ctx: Ctx, buf: Float32Array, strings: string[], opts: RenderOptions): void {
   const { dpr } = opts;
+  const palette = opts.palette ?? LIGHT;
   let zoom = 1;
   let camX = 0;
   let camY = 0;
 
   // Current style.
+  let strokeRgb = 0;
   let strokeA = 1;
   let fillA = 0;
   let lw = 1;
@@ -224,7 +250,7 @@ export function drawRenderList(ctx: Ctx, buf: Float32Array, strings: string[], o
       case OP_GRID: {
         const spacing = buf[i + 1];
         const kind = buf[i + 2];
-        const color = rgba(buf[i + 3], buf[i + 4]);
+        const color = rgba(palette.map(buf[i + 3]), buf[i + 4]);
         const x0 = Math.floor(-camX / zoom / spacing) * spacing;
         const y0 = Math.floor(-camY / zoom / spacing) * spacing;
         const x1 = (opts.width - camX) / zoom;
@@ -255,10 +281,12 @@ export function drawRenderList(ctx: Ctx, buf: Float32Array, strings: string[], o
         break;
       }
       case OP_STYLE: {
+        // Display colours: the theme may remap the stored ones (themeColors.ts).
+        strokeRgb = palette.map(buf[i + 1]);
         strokeA = buf[i + 2];
         fillA = buf[i + 4];
-        ctx.strokeStyle = rgba(buf[i + 1], strokeA);
-        ctx.fillStyle = rgba(buf[i + 3], fillA);
+        ctx.strokeStyle = rgba(strokeRgb, strokeA);
+        ctx.fillStyle = rgba(palette.map(buf[i + 3]), fillA);
         lw = buf[i + 5];
         ctx.lineWidth = lw;
         const on = buf[i + 6];
@@ -405,38 +433,37 @@ export function drawRenderList(ctx: Ctx, buf: Float32Array, strings: string[], o
           setFont(fs);
           ctx.fillStyle = ctx.strokeStyle;
           const lh = fs * LINE_HEIGHT;
+          ctx.textBaseline = 'alphabetic';
+          const base = baselineOffset(ctx, fs);
           if (mode === 0 || mode === 3) {
             // Text node: 0 = lines as typed, 3 = word-wrapped at the box width.
             ctx.textAlign = TEXT_ALIGNS[halign] ?? 'left';
-            ctx.textBaseline = 'middle';
             const lines = mode === 3 ? wrapLines(ctx, text, w) : text.split('\n');
             const lx = x + (w * halign) / 2;
-            lines.forEach((line, k) => ctx.fillText(line, lx, y + lh * (k + 0.5)));
+            lines.forEach((line, k) => ctx.fillText(line, lx, y + lh * k + base));
           } else if (mode === 1) {
             // Shape label: wrapped inside the padded box, vertically centred.
             ctx.textAlign = TEXT_ALIGNS[halign] ?? 'center';
-            ctx.textBaseline = 'middle';
             const inner = Math.max(w - LABEL_PADDING * 2, fs);
             const lines = wrapLines(ctx, text, inner);
             const top = y + h / 2 - (lines.length * lh) / 2;
             const lx = x + w / 2 + (inner / 2) * (halign - 1);
-            lines.forEach((line, k) => ctx.fillText(line, lx, top + lh * (k + 0.5)));
+            lines.forEach((line, k) => ctx.fillText(line, lx, top + lh * k + base));
           } else {
             // Edge label: centred on (x, y) with a halo so it reads over the line.
             ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
             const lines = text.split('\n');
             const top = y - (lines.length * lh) / 2;
             ctx.setLineDash([]);
             const prevWidth = ctx.lineWidth;
             const prevStroke = ctx.strokeStyle;
             ctx.lineWidth = fs * 0.35;
-            ctx.strokeStyle = 'rgba(255,255,255,0.92)';
-            lines.forEach((line, k) => ctx.strokeText(line, x, top + lh * (k + 0.5)));
+            ctx.strokeStyle = palette.labelHalo;
+            lines.forEach((line, k) => ctx.strokeText(line, x, top + lh * k + base));
             ctx.lineWidth = prevWidth;
             ctx.strokeStyle = prevStroke;
             ctx.setLineDash(dash);
-            lines.forEach((line, k) => ctx.fillText(line, x, top + lh * (k + 0.5)));
+            lines.forEach((line, k) => ctx.fillText(line, x, top + lh * k + base));
           }
         }
         i += 9;
@@ -455,14 +482,40 @@ export function drawRenderList(ctx: Ctx, buf: Float32Array, strings: string[], o
           ctx.drawImage(img, x, y, w, h);
         } else {
           // Placeholder while the picture decodes (or if it can't be).
-          ctx.fillStyle = '#f1f3f5';
+          ctx.fillStyle = palette.placeholderFill;
           ctx.fill();
-          ctx.strokeStyle = '#ced4da';
+          ctx.strokeStyle = palette.placeholderStroke;
           ctx.lineWidth = 1 / zoom;
           ctx.stroke();
         }
         ctx.restore();
         i += 7;
+        break;
+      }
+      case OP_ICON: {
+        const id = strings[buf[i + 1]] ?? '';
+        const [x, y, w, h] = [buf[i + 2], buf[i + 3], buf[i + 4], buf[i + 5]];
+        // Nothing is drawn until the tinted icon has decoded (it repaints then).
+        const img = opts.images?.(id, strokeRgb) ?? null;
+        if (img) {
+          const alpha = ctx.globalAlpha;
+          ctx.globalAlpha = alpha * strokeA;
+          ctx.drawImage(img, x, y, w, h);
+          ctx.globalAlpha = alpha;
+        }
+        i += 6;
+        break;
+      }
+      case OP_ROTATE: {
+        // Camera transform composed with a rotation about (cx, cy).
+        const [cx, cy, angle] = [buf[i + 1], buf[i + 2], buf[i + 3]];
+        const s = dpr * zoom;
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const e = cx - cos * cx + sin * cy;
+        const f = cy - sin * cx - cos * cy;
+        ctx.setTransform(s * cos, s * sin, -s * sin, s * cos, s * e + dpr * camX, s * f + dpr * camY);
+        i += 4;
         break;
       }
       case OP_CIRCLE: {

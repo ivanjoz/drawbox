@@ -23,9 +23,16 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { DiagramMeta, DiagramStore } from '../storage';
+  import { i18n, locale, setLang, tr, type Lang } from '../i18n.svelte';
   import Icon from './Icon.svelte';
+  import T from './T.svelte';
+
+  const LANGS: { id: Lang; label: string; name: string }[] = [
+    { id: 'es', label: 'ES', name: 'Español' },
+    { id: 'en', label: 'EN', name: 'English' },
+  ];
 
   interface Props {
     groups: ActionGroup[];
@@ -52,8 +59,8 @@
   }: Props = $props();
 
   const sections: { id: MenuSection; label: string; icon: string }[] = $derived([
-    { id: 'actions', label: 'Settings & actions', icon: 'settings' },
-    ...(store ? [{ id: 'diagrams' as const, label: 'My Diagrams', icon: 'folder' }] : []),
+    { id: 'actions', label: tr({ es: 'Ajustes y acciones', en: 'Settings & actions' }), icon: 'settings' },
+    ...(store ? [{ id: 'diagrams' as const, label: tr({ es: 'Mis diagramas', en: 'My Diagrams' }), icon: 'folder' }] : []),
   ]);
 
   // ----- My Diagrams -----
@@ -67,7 +74,8 @@
   let renameValue = $state('');
 
   $effect(() => {
-    name = current?.name ?? 'Untitled';
+    // untrack: switching language must not reset a name being typed.
+    name = current?.name ?? untrack(() => tr({ es: 'Sin título', en: 'Untitled' }));
   });
 
   $effect(() => {
@@ -87,7 +95,7 @@
       thumbs = Object.fromEntries(list.filter((d) => d.thumbnail).map((d) => [d.id, URL.createObjectURL(d.thumbnail!)]));
       diagrams = list;
     } catch (err) {
-      error = `Could not load diagrams: ${err}`;
+      error = `${tr({ es: 'No se pudieron cargar los diagramas', en: 'Could not load diagrams' })}: ${err}`;
       diagrams = [];
     }
   }
@@ -125,18 +133,22 @@
   });
 
   const remove = (d: DiagramMeta) => run(async () => {
-    if (!store || !confirm(`Delete “${d.name}”? This cannot be undone.`)) return;
+    const ask = tr({
+      es: `¿Eliminar “${d.name}”? Esta acción no se puede deshacer.`,
+      en: `Delete “${d.name}”? This cannot be undone.`,
+    });
+    if (!store || !confirm(ask)) return;
     await store.remove(d.id);
     if (current?.id === d.id) current = null;
     await refresh();
   });
 
-  const when = (t: number) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const when = (t: number) => new Date(t).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' });
   const size = (b: number) => (b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`);
 </script>
 
 <div class="overlay" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Main menu">
+  <div class="dialog" role="dialog" aria-modal="true" aria-label={tr({ es: 'Menú principal', en: 'Main menu' })}>
     <nav class="nav">
       <div class="nav-title">DrawBox</div>
       {#each sections as s (s.id)}
@@ -145,12 +157,32 @@
           <span>{s.label}</span>
         </button>
       {/each}
+
+      <div class="lang">
+        <span class="lang-label"><T es="Idioma" en="Language" /></span>
+        <div class="lang-toggle" role="radiogroup" aria-label={tr({ es: 'Idioma', en: 'Language' })}>
+          {#each LANGS as l (l.id)}
+            <button
+              role="radio"
+              aria-checked={i18n.lang === l.id}
+              class={{ active: i18n.lang === l.id }}
+              title={l.name}
+              onclick={() => setLang(l.id)}>{l.label}</button
+            >
+          {/each}
+        </div>
+      </div>
     </nav>
 
     <section class="content">
       <header class="content-head">
         <h2>{sections.find((s) => s.id === section)?.label}</h2>
-        <button class="icon-btn" aria-label="Close menu" title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>
+        <button
+          class="icon-btn"
+          aria-label={tr({ es: 'Cerrar menú', en: 'Close menu' })}
+          title={tr({ es: 'Cerrar (Esc)', en: 'Close (Esc)' })}
+          onclick={onclose}><Icon name="close" /></button
+        >
       </header>
 
       <div class="body">
@@ -178,23 +210,29 @@
         {:else if section === 'diagrams'}
           <div class="current">
             <label class="name-field">
-              <span>Current diagram</span>
+              <span><T es="Diagrama actual" en="Current diagram" /></span>
               <input
                 bind:value={name}
-                placeholder="Untitled"
+                placeholder={tr({ es: 'Sin título', en: 'Untitled' })}
                 onkeydown={(e) => e.key === 'Enter' && save(false)}
               />
             </label>
             <span class={['badge', { warn: dirty }]}>
-              {#if !current}Not saved yet{:else if dirty}Unsaved changes{:else}Saved{/if}
+              {#if !current}<T es="Aún no guardado" en="Not saved yet" />{:else if dirty}<T
+                  es="Cambios sin guardar"
+                  en="Unsaved changes"
+                />{:else}<T es="Guardado" en="Saved" />{/if}
             </span>
             <div class="current-actions">
               <button class="btn primary" disabled={busy} onclick={() => save(false)}>
-                <Icon name="save" size={16} />{current ? 'Save' : 'Save diagram'}
+                <Icon name="save" size={16} />{#if current}<T es="Guardar" en="Save" />{:else}<T
+                    es="Guardar diagrama"
+                    en="Save diagram"
+                  />{/if}
               </button>
               {#if current}
                 <button class="btn" disabled={busy} onclick={() => save(true)}>
-                  <Icon name="copy" size={16} />Save as new
+                  <Icon name="copy" size={16} /><T es="Guardar como nuevo" en="Save as new" />
                 </button>
               {/if}
               <button
@@ -205,26 +243,36 @@
                   onclose();
                 }}
               >
-                <Icon name="filePlus" size={16} />New diagram
+                <Icon name="filePlus" size={16} /><T es="Nuevo diagrama" en="New diagram" />
               </button>
             </div>
           </div>
           {#if error}<p class="error">{error}</p>{/if}
 
-          <h3>Saved diagrams{diagrams?.length ? ` (${diagrams.length})` : ''}</h3>
+          <h3><T es="Diagramas guardados" en="Saved diagrams" />{diagrams?.length ? ` (${diagrams.length})` : ''}</h3>
           {#if diagrams === null}
-            <p class="empty">Loading…</p>
+            <p class="empty"><T es="Cargando…" en="Loading…" /></p>
           {:else if diagrams.length === 0}
-            <p class="empty">No saved diagrams yet. Save the current one to see it here.</p>
+            <p class="empty">
+              <T
+                es="Aún no hay diagramas guardados. Guarda el actual para verlo aquí."
+                en="No saved diagrams yet. Save the current one to see it here."
+              />
+            </p>
           {:else}
             <div class="cards">
               {#each diagrams as d (d.id)}
                 <div class={['card', { active: d.id === current?.id }]}>
-                  <button class="thumb" title="Open “{d.name}”" disabled={busy} onclick={() => open(d.id)}>
+                  <button
+                    class="thumb"
+                    title={tr({ es: `Abrir “${d.name}”`, en: `Open “${d.name}”` })}
+                    disabled={busy}
+                    onclick={() => open(d.id)}
+                  >
                     {#if thumbs[d.id]}
                       <img src={thumbs[d.id]} alt="" />
                     {:else}
-                      <span class="no-thumb">Empty</span>
+                      <span class="no-thumb"><T es="Vacío" en="Empty" /></span>
                     {/if}
                   </button>
                   <div class="card-info">
@@ -249,17 +297,22 @@
                     <span class="card-meta">{when(d.updatedAt)} · {size(d.bytes)}</span>
                   </div>
                   <div class="card-actions">
-                    {#if d.id === current?.id}<span class="open-tag">Open</span>{/if}
+                    {#if d.id === current?.id}<span class="open-tag"><T es="Abierto" en="Open" /></span>{/if}
                     <button
                       class="icon-btn sm"
-                      aria-label="Rename"
-                      title="Rename"
+                      aria-label={tr({ es: 'Renombrar', en: 'Rename' })}
+                      title={tr({ es: 'Renombrar', en: 'Rename' })}
                       onclick={() => {
                         renaming = d.id;
                         renameValue = d.name;
                       }}><Icon name="pencil" size={15} /></button
                     >
-                    <button class="icon-btn sm danger" aria-label="Delete" title="Delete" onclick={() => remove(d)}>
+                    <button
+                      class="icon-btn sm danger"
+                      aria-label={tr({ es: 'Eliminar', en: 'Delete' })}
+                      title={tr({ es: 'Eliminar', en: 'Delete' })}
+                      onclick={() => remove(d)}
+                    >
                       <Icon name="trash" size={15} />
                     </button>
                   </div>
@@ -278,15 +331,15 @@
     position: absolute;
     inset: 0;
     z-index: 50;
-    background: rgba(30, 30, 60, 0.18);
+    background: var(--db-backdrop);
     font-size: 13px;
   }
   .dialog {
     position: absolute;
     inset: clamp(12px, 4vh, 40px) clamp(12px, 4vw, 56px);
     display: flex;
-    background: #fff;
-    border: 1px solid #e4e4ef;
+    background: var(--db-surface);
+    border: 1px solid var(--db-border);
     border-radius: 14px;
     box-shadow: 0 20px 60px rgba(30, 30, 60, 0.22);
     overflow: hidden;
@@ -299,14 +352,14 @@
     flex-direction: column;
     gap: 2px;
     padding: 14px 10px;
-    background: #fafafd;
-    border-right: 1px solid #ececf4;
+    background: var(--db-panel);
+    border-right: 1px solid var(--db-divider);
   }
   .nav-title {
     padding: 4px 10px 12px;
     font-size: 15px;
     font-weight: 700;
-    color: #4a47b1;
+    color: var(--db-accent-text);
   }
   .nav-item {
     display: flex;
@@ -316,18 +369,56 @@
     border: none;
     border-radius: 8px;
     background: none;
-    color: #3a3a4a;
+    color: var(--db-text);
     font-size: 13px;
     text-align: left;
     cursor: pointer;
   }
   .nav-item:hover {
-    background: #f1f0ff;
+    background: var(--db-hover);
   }
   .nav-item.active {
-    background: #e9e8ff;
-    color: #4a47b1;
+    background: var(--db-hover);
+    color: var(--db-accent-text);
     font-weight: 600;
+  }
+  .lang {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 10px 2px;
+    border-top: 1px solid var(--db-divider);
+  }
+  .lang-label {
+    font-size: 12px;
+    color: var(--db-text-muted);
+  }
+  .lang-toggle {
+    display: flex;
+    padding: 2px;
+    border: 1px solid var(--db-border);
+    border-radius: 8px;
+    background: var(--db-surface);
+  }
+  .lang-toggle button {
+    min-width: 36px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--db-text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .lang-toggle button:hover:not(.active) {
+    background: var(--db-hover-soft);
+  }
+  .lang-toggle button.active {
+    background: var(--db-accent);
+    color: var(--db-on-accent);
   }
 
   /* ----- content ----- */
@@ -342,7 +433,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 14px 20px;
-    border-bottom: 1px solid #ececf4;
+    border-bottom: 1px solid var(--db-divider);
   }
   h2 {
     margin: 0;
@@ -355,7 +446,7 @@
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: #8a8aa0;
+    color: var(--db-text-muted);
   }
   h3:first-child {
     margin-top: 0;
@@ -373,20 +464,20 @@
     border: 1px solid transparent;
     border-radius: 8px;
     background: none;
-    color: #555;
+    color: var(--db-text-secondary);
     cursor: pointer;
   }
   .icon-btn:hover {
-    background: #f1f0ff;
-    color: #4a47b1;
+    background: var(--db-hover);
+    color: var(--db-accent-text);
   }
   .icon-btn.sm {
     width: 28px;
     height: 28px;
   }
   .icon-btn.danger:hover {
-    background: #fdecec;
-    color: #d13b3b;
+    background: var(--db-danger-bg);
+    color: var(--db-danger);
   }
 
   /* ----- action tiles ----- */
@@ -400,15 +491,15 @@
     align-items: center;
     gap: 12px;
     padding: 12px;
-    border: 1px solid #e8e8f2;
+    border: 1px solid var(--db-border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--db-surface);
     text-align: left;
     cursor: pointer;
   }
   .tile:hover {
-    border-color: #c9c7f5;
-    background: #f8f7ff;
+    border-color: var(--db-active-border);
+    background: var(--db-hover-soft);
   }
   .tile-icon {
     flex: 0 0 36px;
@@ -416,8 +507,8 @@
     display: grid;
     place-items: center;
     border-radius: 8px;
-    background: #f1f0ff;
-    color: #4a47b1;
+    background: var(--db-hover);
+    color: var(--db-accent-text);
   }
   .tile-text {
     display: flex;
@@ -427,11 +518,11 @@
   }
   .tile-label {
     font-weight: 500;
-    color: #1e1e1e;
+    color: var(--db-text-strong);
   }
   .tile-hint {
     font-size: 12px;
-    color: #8a8aa0;
+    color: var(--db-text-muted);
   }
 
   /* ----- current diagram ----- */
@@ -441,9 +532,9 @@
     align-items: flex-end;
     gap: 12px;
     padding: 14px;
-    border: 1px solid #e8e8f2;
+    border: 1px solid var(--db-border);
     border-radius: 10px;
-    background: #fafafd;
+    background: var(--db-panel);
   }
   .name-field {
     display: flex;
@@ -451,33 +542,33 @@
     gap: 4px;
     flex: 1 1 240px;
     font-size: 12px;
-    color: #8a8aa0;
+    color: var(--db-text-muted);
   }
   input {
     padding: 8px 10px;
-    border: 1px solid #dcdcea;
+    border: 1px solid var(--db-border-strong);
     border-radius: 8px;
     font: inherit;
     font-size: 14px;
-    color: #1e1e1e;
-    background: #fff;
+    color: var(--db-text-strong);
+    background: var(--db-surface);
   }
   input:focus {
-    outline: 2px solid #c9c7f5;
-    border-color: #6965db;
+    outline: 2px solid var(--db-active-border);
+    border-color: var(--db-accent);
   }
   .badge {
     align-self: center;
     padding: 3px 8px;
     border-radius: 999px;
-    background: #e8f6ec;
-    color: #2b8a3e;
+    background: var(--db-success-bg);
+    color: var(--db-success);
     font-size: 12px;
     white-space: nowrap;
   }
   .badge.warn {
-    background: #fff4e0;
-    color: #b86e00;
+    background: var(--db-warning-bg);
+    color: var(--db-warning);
   }
   .current-actions {
     display: flex;
@@ -489,22 +580,22 @@
     align-items: center;
     gap: 6px;
     padding: 8px 12px;
-    border: 1px solid #dcdcea;
+    border: 1px solid var(--db-border-strong);
     border-radius: 8px;
-    background: #fff;
+    background: var(--db-surface);
     font-size: 13px;
     cursor: pointer;
   }
   .btn:hover:not(:disabled) {
-    background: #f1f0ff;
+    background: var(--db-hover);
   }
   .btn.primary {
-    background: #6965db;
-    border-color: #6965db;
-    color: #fff;
+    background: var(--db-accent);
+    border-color: var(--db-accent);
+    color: var(--db-on-accent);
   }
   .btn.primary:hover:not(:disabled) {
-    background: #5753c9;
+    background: var(--db-accent-hover);
   }
   .btn:disabled {
     opacity: 0.6;
@@ -512,10 +603,10 @@
   }
   .error {
     margin: 10px 0 0;
-    color: #d13b3b;
+    color: var(--db-danger);
   }
   .empty {
-    color: #8a8aa0;
+    color: var(--db-text-muted);
   }
 
   /* ----- saved diagrams ----- */
@@ -527,17 +618,17 @@
   .card {
     display: flex;
     flex-direction: column;
-    border: 1px solid #e8e8f2;
+    border: 1px solid var(--db-border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--db-surface);
     overflow: hidden;
   }
   .card:hover {
-    border-color: #c9c7f5;
+    border-color: var(--db-active-border);
   }
   .card.active {
-    border-color: #6965db;
-    box-shadow: 0 0 0 1px #6965db;
+    border-color: var(--db-accent);
+    box-shadow: 0 0 0 1px var(--db-accent);
   }
   .thumb {
     flex: 0 0 130px;
@@ -548,8 +639,8 @@
     overflow: hidden;
     padding: 8px;
     border: none;
-    border-bottom: 1px solid #f0f0f6;
-    background: #fbfbfe;
+    border-bottom: 1px solid var(--db-divider);
+    background: var(--db-panel);
     cursor: pointer;
   }
   .thumb img {
@@ -558,7 +649,7 @@
     object-fit: contain;
   }
   .no-thumb {
-    color: #b0b0c0;
+    color: var(--db-text-faint);
     font-size: 12px;
   }
   .card-info {
@@ -580,7 +671,7 @@
   }
   .card-meta {
     font-size: 11px;
-    color: #8a8aa0;
+    color: var(--db-text-muted);
   }
   .card-actions {
     display: flex;
@@ -594,6 +685,6 @@
     padding-left: 4px;
     font-size: 11px;
     font-weight: 600;
-    color: #6965db;
+    color: var(--db-accent);
   }
 </style>

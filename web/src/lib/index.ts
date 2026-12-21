@@ -6,4 +6,8 @@ export { createIndexedDBStore, makeThumbnail } from './storage';
 export type { DiagramStore, DiagramMeta, DiagramRecord } from './storage';
 export type { CurrentDiagram } from './ui/MainMenu.svelte';
 export { drawRenderList } from './canvas/renderer';
+export { i18n, setLang, tr, type Lang, type Text } from './i18n.svelte';
+export { theme, setTheme, toggleTheme, type Theme } from './theme.svelte';
+export { LIGHT, DARK, paletteFor, type Palette } from './canvas/themeColors';
+export { default as T } from './ui/T.svelte';
 export * from './canvas/protocol';

@@ -8,10 +8,12 @@
   never holds scene state.
 -->
 <script lang="ts">
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import type { Engine } from '../engine';
+  import { tr } from '../i18n.svelte';
   import { drawRenderList } from './renderer';
   import { imageResolver } from './images';
+  import { LIGHT, type Palette } from './themeColors';
   import { CURSORS, DIRTY_CURSOR, DIRTY_INTERACTIVE, DIRTY_STATIC } from './protocol';
 
   interface Props {
@@ -29,6 +31,10 @@
     onframe?: (flags: number) => void;
     /** Called when the container is resized (CSS pixels). */
     onresize?: (width: number, height: number) => void;
+    /** Right-click on the canvas, in viewport CSS pixels. */
+    oncontextmenu?: (x: number, y: number) => void;
+    /** Display colours of the current theme (LIGHT by default). */
+    palette?: Palette;
     children?: Snippet;
   }
 
@@ -41,6 +47,8 @@
     spacePan = false,
     onframe,
     onresize,
+    oncontextmenu,
+    palette = LIGHT,
     children,
   }: Props = $props();
 
@@ -93,7 +101,7 @@
     // Zero-copy view straight into Wasm linear memory. Created fresh each
     // frame because the buffer is detached whenever memory grows.
     const buf = new Float32Array(memory.buffer, ptr, len);
-    drawRenderList(ctx, buf, strings(), { dpr, width, height, images });
+    drawRenderList(ctx, buf, strings(), { dpr, width, height, images, palette });
   }
 
   function frame() {
@@ -152,7 +160,7 @@
     pointer = local(e);
     if (!captureInput) return;
     const [x, y] = pointer;
-    engine.pointer_move(x, y, e.shiftKey);
+    engine.pointer_move(x, y, e.shiftKey, e.ctrlKey || e.metaKey);
     requestRender();
   }
 
@@ -178,6 +186,17 @@
     requestRender();
   }
 
+  function oncontext(e: MouseEvent) {
+    if (!captureInput) return;
+    // Keep the browser's own menu (copy / paste…) inside the inline text editor.
+    if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
+    e.preventDefault();
+    if (!oncontextmenu) return;
+    const [x, y] = local(e);
+    oncontextmenu(x, y);
+    requestRender();
+  }
+
   function onwheel(e: WheelEvent) {
     if (!captureInput) return;
     const [x, y] = local(e);
@@ -191,6 +210,12 @@
       requestRender();
     }
   }
+
+  // Repaint both layers in the new colours when the theme changes.
+  $effect(() => {
+    void palette;
+    untrack(invalidate);
+  });
 
   // (Re)size when the overlay layer is mounted after a prop change.
   $effect(() => {
@@ -223,9 +248,9 @@
   onpointercancel={onpointerup}
   {onpointerleave}
   {ondblclick}
-  oncontextmenu={(e) => captureInput && e.preventDefault()}
+  oncontextmenu={oncontext}
   role="application"
-  aria-label="DrawBox canvas"
+  aria-label={tr({ es: 'Lienzo de DrawBox', en: 'DrawBox canvas' })}
 >
   <canvas class="layer" bind:this={staticCanvas}></canvas>
   {#if interactiveLayer}

@@ -1,3 +1,4 @@
+import { tr } from '../i18n.svelte';
 // Picture cache shared by every editor, renderer and export on the page.
 //
 // The engine stores pictures as encoded bytes keyed by a content hash, so an
@@ -21,15 +22,32 @@ function bytesToDataUrl(bytes: Uint8Array, mime: string): Promise<string> {
   });
 }
 
-/** Decodes picture `id` from `engine` (once per page); null if it can't be decoded. */
-export function loadImage(id: string, engine: Engine): Promise<HTMLImageElement | null> {
-  let entry = cache.get(id);
+/** An SVG icon with `currentColor` replaced by `tint` (0xRRGGBB), as a data: URL. */
+function tintedSvgUrl(bytes: Uint8Array, tint: number): string {
+  const hex = '#' + (tint & 0xffffff).toString(16).padStart(6, '0');
+  const svg = new TextDecoder().decode(bytes).replace(/currentColor/g, hex);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const cacheKey = (id: string, tint?: number) => (tint === undefined ? id : `${id}#${tint}`);
+
+/**
+ * Decodes picture `id` from `engine` (once per page and tint); null if it
+ * can't be decoded. `tint` recolours an SVG icon (see `OP_ICON`).
+ */
+export function loadImage(id: string, engine: Engine, tint?: number): Promise<HTMLImageElement | null> {
+  const key = cacheKey(id, tint);
+  let entry = cache.get(key);
   if (!entry) {
     const bytes = engine.image_data(id);
     const mime = engine.image_mime(id) || 'image/png';
     const e: Entry = { img: null, ready: Promise.resolve(null) };
+    const url =
+      tint !== undefined && mime === 'image/svg+xml'
+        ? Promise.resolve(tintedSvgUrl(bytes, tint))
+        : bytesToDataUrl(bytes, mime);
     e.ready = bytes.length
-      ? bytesToDataUrl(bytes, mime)
+      ? url
           .then(async (url) => {
             const img = new Image();
             img.src = url;
@@ -44,7 +62,7 @@ export function loadImage(id: string, engine: Engine): Promise<HTMLImageElement 
       : Promise.resolve(null);
     // An unknown id is not cached: the bytes may arrive with a later import.
     if (!bytes.length) return e.ready;
-    cache.set(id, e);
+    cache.set(key, e);
     entry = e;
   }
   return entry.ready;
@@ -54,11 +72,11 @@ export function loadImage(id: string, engine: Engine): Promise<HTMLImageElement 
  * Resolver for `drawRenderList`: the decoded picture, or null while it is
  * still loading (it then calls `onload` once, to schedule a repaint).
  */
-export function imageResolver(engine: Engine, onload: () => void): (id: string) => HTMLImageElement | null {
-  return (id) => {
-    const hit = cache.get(id);
+export function imageResolver(engine: Engine, onload: () => void): (id: string, tint?: number) => HTMLImageElement | null {
+  return (id, tint) => {
+    const hit = cache.get(cacheKey(id, tint));
     if (hit?.img) return hit.img;
-    loadImage(id, engine).then((img) => img && onload());
+    loadImage(id, engine, tint).then((img) => img && onload());
     return null;
   };
 }
@@ -94,7 +112,7 @@ export interface PreparedImage {
 export async function prepareImage(blob: Blob): Promise<PreparedImage> {
   let bytes = new Uint8Array(await blob.arrayBuffer());
   let mime = sniffImageType(bytes);
-  if (!mime) throw new Error('unsupported image format (use PNG, JPEG, WebP or GIF)');
+  if (!mime) throw new Error(tr({ es: 'formato de imagen no soportado (usa PNG, JPEG, WebP o GIF)', en: 'unsupported image format (use PNG, JPEG, WebP or GIF)' }));
   const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }));
   let { width, height } = bitmap;
   try {
@@ -141,8 +159,13 @@ export async function fetchImage(url: string): Promise<Blob> {
   try {
     res = await fetch(url, { mode: 'cors', credentials: 'omit' });
   } catch {
-    throw new Error('the site does not allow reading this image (CORS); use "Copy image" instead of copying its address');
+    throw new Error(
+      tr({
+        es: 'el sitio no permite leer esta imagen (CORS); usa "Copiar imagen" en lugar de copiar su dirección',
+        en: 'the site does not allow reading this image (CORS); use "Copy image" instead of copying its address',
+      }),
+    );
   }
-  if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(`${tr({ es: 'falló la descarga', en: 'download failed' })} (HTTP ${res.status})`);
   return res.blob();
 }

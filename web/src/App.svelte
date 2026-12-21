@@ -1,8 +1,10 @@
 <!-- Demo app: the full editor, plus a live <DrawBoxRenderer /> preview. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { DrawBoxEditor, DrawBoxRenderer, createIndexedDBStore, type CurrentDiagram } from './lib';
+  import { DrawBoxEditor, DrawBoxRenderer, createIndexedDBStore, theme, type CurrentDiagram } from './lib';
   import { sampleDocument } from './sample';
+  import { tr } from './lib/i18n.svelte';
+  import T from './lib/ui/T.svelte';
 
   const STORAGE_KEY = 'drawbox:document';
   const CURRENT_KEY = 'drawbox:current';
@@ -44,13 +46,15 @@
 
 {#if preview !== null}
   <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (preview = null)}>
-    <div class="dialog" role="dialog" aria-label="Renderer preview">
+    <div class="dialog" data-theme={theme.mode} role="dialog" aria-label={tr({ es: 'Vista previa del visor', en: 'Renderer preview' })}>
       <header>
         <div>
           <strong>&lt;DrawBoxRenderer /&gt;</strong>
-          <span class="meta">{Math.floor((preview.length * 3) / 4)} bytes colbin · {preview.length} chars Base64URL</span>
+          <span class="meta"
+            >{Math.floor((preview.length * 3) / 4)} bytes colbin · {preview.length} <T es="caracteres" en="chars" /> Base64URL</span
+          >
         </div>
-        <button onclick={() => (preview = null)} aria-label="Close">✕</button>
+        <button onclick={() => (preview = null)} aria-label={tr({ es: 'Cerrar', en: 'Close' })}>✕</button>
       </header>
       <div class="panes">
         <div class="pane main">
@@ -61,16 +65,27 @@
             zoomable
             showControls
             background="dots"
+            theme={theme.mode}
             onNodeClick={(n) => (clicked = `#${n.id} “${n.label}”`)}
           />
         </div>
         <div class="side">
           <div class="pane thumb">
-            <DrawBoxRenderer data={preview} padding={12} />
+            <DrawBoxRenderer data={preview} padding={12} theme={theme.mode} />
           </div>
-          <p class="hint">Static thumbnail (default props)</p>
-          <p class="hint">Interactive viewer: drag to pan, wheel to zoom, click a node.</p>
-          <p class="clicked">{clicked ? `Clicked: ${clicked}` : 'No node clicked yet'}</p>
+          <p class="hint"><T es="Miniatura estática (props por defecto)" en="Static thumbnail (default props)" /></p>
+          <p class="hint">
+            <T
+              es="Visor interactivo: arrastra para desplazar, rueda para hacer zoom, clic en un nodo."
+              en="Interactive viewer: drag to pan, wheel to zoom, click a node."
+            />
+          </p>
+          <p class="clicked">
+            {#if clicked}<T es="Clic en: {clicked}" en="Clicked: {clicked}" />{:else}<T
+                es="Aún no se hizo clic en ningún nodo"
+                en="No node clicked yet"
+              />{/if}
+          </p>
         </div>
       </div>
     </div>
@@ -86,33 +101,54 @@
     place-items: center;
     z-index: 100;
   }
+  /* Follows the editor's theme (the dialog lives outside its root, so it
+     carries its own few colours). */
   .dialog {
+    --bg: #fff;
+    --text: #1e1e1e;
+    --line: #eee;
+    --muted: #888;
+    --hint: #777;
+    --accent-text: #4a47b1;
+    color-scheme: light;
     width: min(1100px, 92vw);
     height: min(720px, 86vh);
     display: flex;
     flex-direction: column;
-    background: #fff;
+    background: var(--bg);
+    color: var(--text);
     border-radius: 14px;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
     overflow: hidden;
+  }
+  .dialog[data-theme='dark'] {
+    --bg: #1b1b21;
+    --text: #ececf2;
+    --line: #2a2a33;
+    --muted: #8a8a9c;
+    --hint: #9a9aab;
+    --accent-text: #b3b0ff;
+    color-scheme: dark;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
   }
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 12px 16px;
-    border-bottom: 1px solid #eee;
+    border-bottom: 1px solid var(--line);
   }
   header button {
     border: none;
     background: none;
+    color: inherit;
     font-size: 16px;
     cursor: pointer;
   }
   .meta {
     margin-left: 10px;
     font-size: 12px;
-    color: #888;
+    color: var(--muted);
   }
   .panes {
     flex: 1;
@@ -121,7 +157,7 @@
   }
   .pane.main {
     flex: 1;
-    border-right: 1px solid #eee;
+    border-right: 1px solid var(--line);
   }
   .side {
     width: 260px;
@@ -132,17 +168,17 @@
   }
   .pane.thumb {
     height: 180px;
-    border: 1px solid #eee;
+    border: 1px solid var(--line);
     border-radius: 8px;
   }
   .hint {
     margin: 0;
     font-size: 12px;
-    color: #777;
+    color: var(--hint);
   }
   .clicked {
     margin-top: 8px;
     font-size: 13px;
-    color: #4a47b1;
+    color: var(--accent-text);
   }
 </style>

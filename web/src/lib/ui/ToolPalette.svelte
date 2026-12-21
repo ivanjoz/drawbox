@@ -1,54 +1,84 @@
 <script lang="ts" module>
   import { Tool, type ToolId } from '../canvas/protocol';
+  import type { Text } from '../i18n.svelte';
 
-  export const TOOLS: { id: ToolId; icon: string; label: string; key: string }[] = [
-    { id: Tool.Select, icon: 'select', label: 'Select / Move', key: 'V' },
-    { id: Tool.Hand, icon: 'hand', label: 'Hand / Pan', key: 'H' },
-    { id: Tool.Rect, icon: 'rect', label: 'Rectangle (Process)', key: 'R' },
-    { id: Tool.Diamond, icon: 'diamond', label: 'Diamond (Decision)', key: 'D' },
-    { id: Tool.Ellipse, icon: 'ellipse', label: 'Ellipse (Start/End)', key: 'O' },
-    { id: Tool.Arrow, icon: 'arrow', label: 'Arrow / Connector', key: 'A' },
-    { id: Tool.Line, icon: 'line', label: 'Line', key: 'L' },
-    { id: Tool.Freehand, icon: 'pen', label: 'Freehand / Draw-to-Shape', key: 'P' },
-    { id: Tool.Text, icon: 'text', label: 'Text', key: 'T' },
-    { id: Tool.Eraser, icon: 'eraser', label: 'Eraser', key: 'E' },
+  type ToolDef = { id: ToolId; icon: string; label: Text; key: string };
+
+  /** Tools by palette row. */
+  export const TOOL_ROWS: ToolDef[][] = [
+    [
+      { id: Tool.Select, icon: 'select', label: { es: 'Seleccionar / Mover', en: 'Select / Move' }, key: 'V' },
+      { id: Tool.Hand, icon: 'hand', label: { es: 'Mano / Desplazar', en: 'Hand / Pan' }, key: 'H' },
+      { id: Tool.Rect, icon: 'rect', label: { es: 'Rectángulo (Proceso)', en: 'Rectangle (Process)' }, key: 'R' },
+      { id: Tool.Diamond, icon: 'diamond', label: { es: 'Rombo (Decisión)', en: 'Diamond (Decision)' }, key: 'D' },
+      { id: Tool.Ellipse, icon: 'ellipse', label: { es: 'Elipse (Inicio/Fin)', en: 'Ellipse (Start/End)' }, key: 'O' },
+    ],
+    [
+      { id: Tool.Arrow, icon: 'arrow', label: { es: 'Flecha / Conector', en: 'Arrow / Connector' }, key: 'A' },
+      { id: Tool.Line, icon: 'line', label: { es: 'Línea', en: 'Line' }, key: 'L' },
+      { id: Tool.Text, icon: 'text', label: { es: 'Texto', en: 'Text' }, key: 'T' },
+      { id: Tool.Eraser, icon: 'eraser', label: { es: 'Borrador', en: 'Eraser' }, key: 'E' },
+      {
+        id: Tool.Polygon,
+        icon: 'shapes',
+        label: { es: 'Figuras (triángulos, estrellas, flechas…)', en: 'Shapes (triangles, stars, arrows…)' },
+        key: 'F',
+      },
+    ],
+    [
+      { id: Tool.Freehand, icon: 'pencil', label: { es: 'Mano alzada', en: 'Freehand' }, key: 'P' },
+      {
+        id: Tool.Shape,
+        icon: 'drawShape',
+        label: {
+          es: 'Dibujar a forma (bosqueja un rectángulo, rombo, elipse o flecha)',
+          en: 'Draw-to-Shape (sketch a box, diamond, ellipse or arrow)',
+        },
+        key: 'S',
+      },
+      { id: Tool.Icon, icon: 'iconLibrary', label: { es: 'Iconos', en: 'Icons' }, key: 'I' },
+      { id: Tool.Table, icon: 'table', label: { es: 'Tabla', en: 'Table' }, key: 'G' },
+    ],
   ];
+
+  /** Every tool, for keyboard shortcuts. */
+  export const TOOLS: ToolDef[] = TOOL_ROWS.flat();
 </script>
 
 <script lang="ts">
   import type { EditorController } from '../editor.svelte';
+  import { tr } from '../i18n.svelte';
   import Icon from './Icon.svelte';
 
   let { ctl }: { ctl: EditorController } = $props();
 </script>
 
 <section class="tools">
-  <div class="grid">
-    {#each TOOLS as t (t.id)}
-      <button
-        class={["tool", { active: ctl.tool === t.id }]}
-        title="{t.label} — {t.key}"
-        aria-label={t.label}
-        aria-pressed={ctl.tool === t.id}
-        onclick={() => ctl.setTool(t.id)}
-      >
-        <Icon name={t.icon} />
-        <span class="key">{t.key}</span>
-      </button>
-    {/each}
-  </div>
-  {#if ctl.tool === Tool.Freehand}
-    <label class="toggle">
-      <input type="checkbox" checked={ctl.autoShape} onchange={(e) => ctl.setAutoShape(e.currentTarget.checked)} />
-      Auto-shape snap
-    </label>
-  {/if}
+  {#each TOOL_ROWS as row, r (r)}
+    <div class="grid">
+      {#each row as t (t.id)}
+        <button
+          class={['tool', { active: ctl.tool === t.id }]}
+          title="{tr(t.label)} — {t.key}"
+          aria-label={tr(t.label)}
+          aria-pressed={ctl.tool === t.id}
+          onclick={() => ctl.setTool(t.id)}
+        >
+          <Icon name={t.icon} />
+          <span class="key">{t.key}</span>
+        </button>
+      {/each}
+    </div>
+  {/each}
 </section>
 
 <style>
   .tools {
-    padding: 10px 12px;
-    border-bottom: 1px solid #ececf4;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 10px var(--sidebar-pad-right, 12px) 10px 12px;
+    border-bottom: 1px solid var(--db-divider);
   }
   .grid {
     display: grid;
@@ -63,29 +93,21 @@
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: #1e1e1e;
+    color: var(--db-text-strong);
     cursor: pointer;
   }
   .tool:hover {
-    background: #f1f0ff;
+    background: var(--db-hover);
   }
   .tool.active {
-    background: #e0dfff;
-    color: #4a47b1;
+    background: var(--db-active-bg);
+    color: var(--db-accent-text);
   }
   .key {
     position: absolute;
     right: 3px;
     bottom: 1px;
     font-size: 9px;
-    color: #9a9ab0;
-  }
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 8px;
-    font-size: 12px;
-    color: #444;
+    color: var(--db-text-muted);
   }
 </style>

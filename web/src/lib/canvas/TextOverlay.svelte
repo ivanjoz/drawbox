@@ -10,16 +10,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { TextEditState } from '../editor.svelte';
-  import { FONT_FAMILY, LABEL_PADDING, LINE_HEIGHT, TEXT_BG_PAD, u32ToHex } from './protocol';
+  import { tr } from '../i18n.svelte';
+  import { FONT_FAMILY, LABEL_PADDING, LINE_HEIGHT, TEXT_BG_PAD } from './protocol';
   import { measureText, wrapLines, wrapRanges } from './renderer';
+  import { LIGHT, rgbToHex, type Palette } from './themeColors';
 
   interface Props {
     edit: TextEditState;
     zoom: number;
+    /** Display colours of the current theme, so the text matches the canvas. */
+    palette?: Palette;
     /** `w`/`h`/`minH` in world units. */
     oncommit: (text: string, w: number, h: number, wrap: boolean, minH: number) => void;
+    /** Table cells only: Tab / Shift+Tab on cell `cell` of table `nodeId`, after it was committed. */
+    ontab?: (nodeId: number, cell: number, back: boolean) => void;
   }
-  let { edit, zoom, oncommit }: Props = $props();
+  let { edit, zoom, palette = LIGHT, oncommit, ontab }: Props = $props();
 
   const isTextNode = $derived(edit.mode === 0);
   const TEXT_ALIGNS = ['left', 'center', 'right'] as const;
@@ -83,12 +89,21 @@
       }
       return { left: edit.x, top: edit.y, width, height: Math.max(contentH, lh, minH * zoom) };
     }
+    if (edit.mode === 2) {
+      // Icon caption: wrapped at the box width, growing down from its top.
+      const height = wrappedLineCount(value, fs, edit.w) * lh;
+      return { left: edit.x, top: edit.y, width: edit.w, height };
+    }
     const width = Math.max(edit.w - LABEL_PADDING * 2 * zoom, fs * 2);
     const height = wrappedLineCount(value, fs, width) * lh;
     return { left: edit.x + (edit.w - width) / 2, top: edit.y + (edit.h - height) / 2, width, height };
   });
 
-  const rgba = (rgb: number, a: number) => `rgba(${(rgb >> 16) & 255}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${a})`;
+  /** CSS colour of a document colour, as the canvas displays it. */
+  const rgba = (rgb: number, a: number) => {
+    const c = palette.map(rgb);
+    return `rgba(${(c >> 16) & 255}, ${(c >> 8) & 255}, ${c & 255}, ${a})`;
+  };
 
   // Text node background + border, mirroring `Node::text_background` in state.rs.
   const bg = $derived.by(() => {
@@ -127,6 +142,10 @@
     if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
       e.preventDefault();
       commit();
+    } else if (e.key === 'Tab' && edit.cell >= 0 && ontab) {
+      e.preventDefault();
+      commit();
+      ontab(edit.nodeId, edit.cell, e.shiftKey);
     }
   }
 
@@ -202,7 +221,7 @@
   style:line-height={LINE_HEIGHT}
   style:font-family={FONT_FAMILY}
   style:text-align={TEXT_ALIGNS[edit.halign] ?? 'left'}
-  style:color={u32ToHex(edit.color << 8)}
+  style:color={rgbToHex(palette.map(edit.color))}
   onblur={commit}
   {onkeydown}
   onpointerdown={(e) => e.stopPropagation()}
@@ -218,7 +237,9 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="handle {axis}"
-      title={axis === 'x' ? 'Drag: box width · Double-click: fit text' : 'Drag: minimum height · Double-click: fit text'}
+      title={axis === 'x'
+        ? tr({ es: 'Arrastra: ancho del cuadro · Doble clic: ajustar al texto', en: 'Drag: box width · Double-click: fit text' })
+        : tr({ es: 'Arrastra: altura mínima · Doble clic: ajustar al texto', en: 'Drag: minimum height · Double-click: fit text' })}
       style:left="{axis === 'x' ? box.left + box.width + 3 : box.left + box.width / 2}px"
       style:top="{axis === 'x' ? box.top + box.height / 2 : box.top + box.height + 3}px"
       onmousedown={(e) => e.preventDefault()}
@@ -255,8 +276,8 @@
   .handle {
     position: absolute;
     z-index: 6;
-    background: #fff;
-    border: 1.5px solid #6965db;
+    background: var(--db-surface, #fff);
+    border: 1.5px solid var(--db-accent, #6965db);
     border-radius: 3px;
     transform: translate(-50%, -50%);
     touch-action: none;
@@ -272,6 +293,6 @@
     cursor: ns-resize;
   }
   .handle:hover {
-    background: #e0dfff;
+    background: var(--db-active-bg, #e0dfff);
   }
 </style>

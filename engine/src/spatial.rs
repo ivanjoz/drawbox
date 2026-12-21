@@ -30,7 +30,7 @@ impl SpatialIndex {
     pub fn rebuild(&mut self, scene: &Scene) {
         let mut items = Vec::with_capacity(scene.nodes.len() + scene.edges.len());
         for n in scene.nodes.values() {
-            let (x0, y0, x1, y1) = n.bbox();
+            let (x0, y0, x1, y1) = n.visual_bbox();
             let pad = (n.stroke_width * 0.5).max(n.text_bg_pad());
             items.push(SpatialItem {
                 id: n.id,

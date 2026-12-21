@@ -6,50 +6,58 @@
     K_EDGE_LABEL,
     K_ELLIPSE,
     K_FREEDRAW,
+    K_ICON,
     K_IMAGE,
+    K_POLYGON,
     K_RECT,
     K_SHAPE,
+    K_TABLE,
     K_TEXT,
     Tool,
     hexToU32,
     u32ToHex,
   } from '../canvas/protocol';
+  import { tr } from '../i18n.svelte';
+  import { theme } from '../theme.svelte';
+  import { displayHex, paletteFor } from '../canvas/themeColors';
+  import ColorPicker,{ COLOR_NAMES, type ColorName } from './ColorPicker.svelte';
   import Icon from './Icon.svelte';
+  import T from './T.svelte';
 
   let { ctl }: { ctl: EditorController } = $props();
 
   const STROKES = ['#1e1e1e', '#e03131', '#2f9e44', '#1971c2', '#f08c00', '#6741d9', '#868e96'];
-  const FILLS = ['#ffc9c9', '#b2f2bb', '#a5d8ff', '#ffec99', '#d0bfff', '#e9ecef'];
+  const FILLS = ['#ffc9c9', '#b2f2bb', '#a5d8ff', '#ffec99', '#ffd8a8', '#d0bfff', '#e9ecef'];
   const ALIGNS = [
-    { v: 1, icon: 'alignLeft', label: 'Align left' },
-    { v: 2, icon: 'alignCenter', label: 'Align center' },
-    { v: 3, icon: 'alignRight', label: 'Align right' },
+    { v: 1, icon: 'alignLeft', label: { es: 'Alinear a la izquierda', en: 'Align left' } },
+    { v: 2, icon: 'alignCenter', label: { es: 'Centrar', en: 'Align center' } },
+    { v: 3, icon: 'alignRight', label: { es: 'Alinear a la derecha', en: 'Align right' } },
   ];
   const WIDTHS = [
-    { v: 1, icon: 'thin', label: 'Thin' },
-    { v: 2, icon: 'medium', label: 'Medium' },
-    { v: 4, icon: 'bold', label: 'Bold' },
+    { v: 1, icon: 'thin', label: { es: 'Delgado', en: 'Thin' } },
+    { v: 2, icon: 'medium', label: { es: 'Medio', en: 'Medium' } },
+    { v: 4, icon: 'bold', label: { es: 'Grueso', en: 'Bold' } },
   ];
   const DASHES = [
-    { v: 0, icon: 'solid', label: 'Solid' },
-    { v: 1, icon: 'dashed', label: 'Dashed' },
-    { v: 2, icon: 'dotted', label: 'Dotted' },
+    { v: 0, icon: 'solid', label: { es: 'Continuo', en: 'Solid' } },
+    { v: 1, icon: 'dashed', label: { es: 'Discontinuo', en: 'Dashed' } },
+    { v: 2, icon: 'dotted', label: { es: 'Punteado', en: 'Dotted' } },
   ];
   const SLOPPY = [
-    { v: 0, icon: 'clean', label: 'Clean (architectural)' },
-    { v: 1, icon: 'sketchy', label: 'Sketchy' },
-    { v: 2, icon: 'rough', label: 'Rough' },
+    { v: 0, icon: 'clean', label: { es: 'Limpio (arquitectónico)', en: 'Clean (architectural)' } },
+    { v: 1, icon: 'sketchy', label: { es: 'Boceto', en: 'Sketchy' } },
+    { v: 2, icon: 'rough', label: { es: 'Áspero', en: 'Rough' } },
   ];
   const ROUTING = [
-    { v: 0, icon: 'straight', label: 'Straight' },
-    { v: 1, icon: 'curved', label: 'Curved (Bézier)' },
-    { v: 2, icon: 'elbow', label: 'Orthogonal (elbow)' },
+    { v: 0, icon: 'straight', label: { es: 'Recta', en: 'Straight' } },
+    { v: 1, icon: 'curved', label: { es: 'Curva (Bézier)', en: 'Curved (Bézier)' } },
+    { v: 2, icon: 'elbow', label: { es: 'Ortogonal (codo)', en: 'Orthogonal (elbow)' } },
   ];
   // `v` = engine EdgeKind (engine/src/state.rs).
   const HEADS = [
-    { v: 0, icon: 'arrowhead', label: 'Arrow' },
-    { v: 2, icon: 'triangleHead', label: 'Filled triangle' },
-    { v: 1, icon: 'nohead', label: 'No arrowhead' },
+    { v: 0, icon: 'arrowhead', label: { es: 'Flecha', en: 'Arrow' } },
+    { v: 2, icon: 'triangleHead', label: { es: 'Triángulo relleno', en: 'Filled triangle' } },
+    { v: 1, icon: 'nohead', label: { es: 'Sin punta', en: 'No arrowhead' } },
   ];
   const FONT_SIZES = [
     { v: 16, label: 'S' },
@@ -63,9 +71,11 @@
     [Tool.Rect]: K_RECT,
     [Tool.Diamond]: K_DIAMOND,
     [Tool.Ellipse]: K_ELLIPSE,
+    [Tool.Polygon]: K_POLYGON,
     [Tool.Arrow]: K_EDGE,
     [Tool.Line]: K_EDGE,
     [Tool.Freehand]: K_FREEDRAW,
+    [Tool.Shape]: K_SHAPE | K_EDGE,
     [Tool.Text]: K_TEXT,
   };
   const ALL_KINDS = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_EDGE_LABEL;
@@ -77,17 +87,21 @@
   const has = (mask: number) => (kinds & mask) !== 0;
 
   // Mirrors what the engine actually draws per kind (engine/src/draw.rs):
-  // pictures only take corners and opacity, freehand strokes ignore
-  // sloppiness, ellipses have no corners, and edges have no fill and only
-  // show text once they carry a label.
-  const showStroke = $derived(has(K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE));
-  const showSloppy = $derived(has(K_SHAPE | K_TEXT | K_EDGE));
-  const showFill = $derived(has(K_SHAPE | K_TEXT));
+  // pictures only take corners and opacity, icons only a colour (the
+  // stroke's) and a caption, freehand strokes ignore sloppiness, ellipses and
+  // tables have no corners, and edges have no fill and only show text once
+  // they carry a label.
+  const LINES = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_TABLE;
+  const showStroke = $derived(has(LINES | K_ICON));
+  const showStrokeLine = $derived(has(LINES));
+  const showSloppy = $derived(has(K_SHAPE | K_TEXT | K_EDGE | K_TABLE));
+  const showFill = $derived(has(K_SHAPE | K_TEXT | K_TABLE));
   const showCorners = $derived(has(K_RECT | K_DIAMOND | K_TEXT | K_IMAGE));
   const showEdgeStyle = $derived(has(K_EDGE));
-  const showText = $derived(has(K_SHAPE | K_TEXT | K_EDGE_LABEL));
-  // Text alignment applies to shapes and text nodes, not edge labels.
-  const showTextAlign = $derived(has(K_SHAPE | K_TEXT));
+  const showText = $derived(has(K_SHAPE | K_TEXT | K_EDGE_LABEL | K_TABLE | K_ICON));
+  // Text alignment applies to shapes, tables and text nodes, not edge labels or captions.
+  const showTextAlign = $derived(has(K_SHAPE | K_TEXT | K_TABLE));
+  const showTable = $derived(!none && has(K_TABLE));
 
   /** A row with a "transparent" swatch shows it active for alpha 0. */
   const isClear = (color: number, transparent: boolean) => transparent && (color & 0xff) === 0;
@@ -104,89 +118,112 @@
 -->
 
 <!-- A row of swatches: optional "transparent", the palette, then a custom picker. -->
-{#snippet swatches(name: string, palette: string[], color: number, apply: (c: number) => void, transparent: boolean)}
+{#snippet swatches(name: ColorName, palette: string[], color: number, apply: (c: number) => void, transparent: boolean)}
   <div class="swatches">
     {#if transparent}
       <button
         class={['swatch transparent', { active: isClear(color, transparent) }]}
-        title="Transparent"
-        aria-label="Transparent {name}"
+        title={tr({ es: 'Transparente', en: 'Transparent' })}
+        aria-label="{tr({ es: 'Transparente', en: 'Transparent' })} {tr(COLOR_NAMES[name])}"
         onclick={() => set(() => apply(0))}
       ></button>
     {/if}
     {#each palette as c (c)}
       <button
         class={['swatch', { active: !isClear(color, transparent) && u32ToHex(color) === c }]}
-        style:background={c}
+        style:background={displayHex(paletteFor(theme.mode), c)}
         title={c}
-        aria-label="{name} {c}"
+        aria-label="{tr(COLOR_NAMES[name])} {c}"
         onclick={() => set(() => apply(hexToU32(c)))}
       ></button>
     {/each}
-    <input
-      type="color"
-      class="picker"
-      value={isClear(color, transparent) ? '#ffffff' : u32ToHex(color)}
-      title="Custom {name} color"
-      oninput={(ev) => set(() => apply(hexToU32(ev.currentTarget.value)))}
+    <ColorPicker
+      {name}
+      {color}
+      {transparent}
+      active={!isClear(color, transparent) && !palette.includes(u32ToHex(color))}
+      defaultShade={name === 'fill' ? 1 : 4}
+      pick={(c) => set(() => apply(c))}
     />
   </div>
 {/snippet}
 
 <section class="inspector">
-  {#if !none}<div class="title">{s.count} selected</div>{/if}
-
   {#if showStroke}
     <div class="section">
-      <h3>Stroke</h3>
-      {@render swatches('stroke', STROKES, s.strokeColor, (c) => ctl.engine.set_stroke_color(c), true)}
+      <h3>{#if showStrokeLine}<T es="Trazo" en="Stroke" />{:else}<T es="Color" en="Color" />{/if}</h3>
+      {@render swatches('stroke', STROKES, s.strokeColor, (c) => ctl.engine.set_stroke_color(c), showStrokeLine)}
+      {#if showStrokeLine}
       <div class="props">
-        <span class="prop">Width</span>
+        <span class="prop"><T es="Grosor" en="Width" /></span>
         <div class="seg">
           {#each WIDTHS as o (o.v)}
-            <button class={{ active: s.strokeWidth === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_stroke_width(o.v))}>
+            <button class={{ active: s.strokeWidth === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_stroke_width(o.v))}>
               <Icon name={o.icon} />
             </button>
           {/each}
         </div>
 
-        <span class="prop">Style</span>
+        <span class="prop"><T es="Estilo" en="Style" /></span>
         <div class="seg">
           {#each DASHES as o (o.v)}
-            <button class={{ active: s.strokeStyle === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_stroke_style(o.v))}>
+            <button class={{ active: s.strokeStyle === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_stroke_style(o.v))}>
               <Icon name={o.icon} />
             </button>
           {/each}
         </div>
 
         {#if showSloppy}
-          <span class="prop">Sloppy</span>
+          <span class="prop"><T es="Trazo" en="Sloppy" /></span>
           <div class="seg">
             {#each SLOPPY as o (o.v)}
-              <button class={{ active: s.sloppiness === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_sloppiness(o.v))}>
+              <button class={{ active: s.sloppiness === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_sloppiness(o.v))}>
                 <Icon name={o.icon} />
               </button>
             {/each}
           </div>
         {/if}
       </div>
+      {/if}
+    </div>
+  {/if}
+
+  {#if showTable}
+    <div class="section">
+      <h3><T es="Tabla" en="Table" />{#if s.tableCols}<span class="dims">{s.tableCols} × {s.tableRows}</span>{/if}</h3>
+      <div class="props">
+        <span class="prop"><T es="Columnas" en="Columns" /></span>
+        <div class="seg">
+          <button title={tr({ es: 'Quitar última columna', en: 'Remove last column' })} aria-label={tr({ es: 'Quitar columna', en: 'Remove column' })} disabled={s.tableCols === 1} onclick={() => set((e) => e.table_remove_column())}>
+            <Icon name="minus" />
+          </button>
+          <button title={tr({ es: 'Agregar columna', en: 'Add column' })} aria-label={tr({ es: 'Agregar columna', en: 'Add column' })} onclick={() => set((e) => e.table_add_column())}><Icon name="plus" /></button>
+        </div>
+        <span class="prop"><T es="Filas" en="Rows" /></span>
+        <div class="seg">
+          <button title={tr({ es: 'Quitar última fila', en: 'Remove last row' })} aria-label={tr({ es: 'Quitar fila', en: 'Remove row' })} disabled={s.tableRows === 1} onclick={() => set((e) => e.table_remove_row())}>
+            <Icon name="minus" />
+          </button>
+          <button title={tr({ es: 'Agregar fila', en: 'Add row' })} aria-label={tr({ es: 'Agregar fila', en: 'Add row' })} onclick={() => set((e) => e.table_add_row())}><Icon name="plus" /></button>
+        </div>
+      </div>
     </div>
   {/if}
 
   {#if showFill || showCorners}
     <div class="section">
-      <h3>{showFill ? 'Background' : 'Shape'}</h3>
+      <h3>{#if showFill}<T es="Fondo" en="Background" />{:else}<T es="Forma" en="Shape" />{/if}</h3>
       {#if showFill}
         {@render swatches('fill', FILLS, s.fillColor, (c) => ctl.engine.set_fill_color(c), true)}
       {/if}
       {#if showCorners}
         <div class="props">
-          <span class="prop">Edges</span>
+          <span class="prop"><T es="Bordes" en="Edges" /></span>
           <div class="seg">
-            <button class={{ active: !s.rounded }} title="Sharp" aria-label="Sharp" onclick={() => set((e) => e.set_rounded(false))}>
+            <button class={{ active: !s.rounded }} title={tr({ es: 'Rectos', en: 'Sharp' })} aria-label={tr({ es: 'Rectos', en: 'Sharp' })} onclick={() => set((e) => e.set_rounded(false))}>
               <Icon name="sharp" />
             </button>
-            <button class={{ active: s.rounded }} title="Rounded" aria-label="Rounded" onclick={() => set((e) => e.set_rounded(true))}>
+            <button class={{ active: s.rounded }} title={tr({ es: 'Redondeados', en: 'Rounded' })} aria-label={tr({ es: 'Redondeados', en: 'Rounded' })} onclick={() => set((e) => e.set_rounded(true))}>
               <Icon name="rounded" />
             </button>
           </div>
@@ -197,22 +234,22 @@
 
   {#if showEdgeStyle}
     <div class="section">
-      <h3>Arrow</h3>
+      <h3><T es="Flecha" en="Arrow" /></h3>
       <div class="props">
-        <span class="prop">Routing</span>
+        <span class="prop"><T es="Ruta" en="Routing" /></span>
         <div class="seg">
           {#each ROUTING as o (o.v)}
-            <button class={{ active: s.routing === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_routing(o.v))}>
+            <button class={{ active: s.routing === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_routing(o.v))}>
               <Icon name={o.icon} />
             </button>
           {/each}
         </div>
 
         {#if s.edges > 0}
-          <span class="prop">Head</span>
+          <span class="prop"><T es="Punta" en="Head" /></span>
           <div class="seg">
             {#each HEADS as o (o.v)}
-              <button class={{ active: s.edgeKind === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_edge_kind(o.v))}>
+              <button class={{ active: s.edgeKind === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_edge_kind(o.v))}>
                 <Icon name={o.icon} />
               </button>
             {/each}
@@ -224,21 +261,21 @@
 
   {#if showText}
     <div class="section">
-      <h3>Text</h3>
+      <h3><T es="Texto" en="Text" /></h3>
       {@render swatches('text', STROKES, s.textColor, (c) => ctl.engine.set_text_color(c), false)}
       <div class="props">
         {#if showTextAlign}
-          <span class="prop">Align</span>
+          <span class="prop"><T es="Alinear" en="Align" /></span>
           <div class="seg">
             {#each ALIGNS as o (o.v)}
-              <button class={{ active: s.textAlign === o.v }} title={o.label} aria-label={o.label} onclick={() => set((e) => e.set_text_align(o.v))}>
+              <button class={{ active: s.textAlign === o.v }} title={tr(o.label)} aria-label={tr(o.label)} onclick={() => set((e) => e.set_text_align(o.v))}>
                 <Icon name={o.icon} />
               </button>
             {/each}
           </div>
         {/if}
 
-        <span class="prop">Size</span>
+        <span class="prop"><T es="Tamaño" en="Size" /></span>
         <div class="seg">
           {#each FONT_SIZES as o (o.v)}
             <button class={{ active: Math.round(s.fontSize) === o.v }} title="{o.v}px" onclick={() => set((e) => e.set_font_size(o.v))}>
@@ -251,9 +288,9 @@
   {/if}
 
   <div class="section">
-    <h3>Appearance</h3>
+    <h3><T es="Apariencia" en="Appearance" /></h3>
     <div class="props">
-      <span class="prop">Opacity</span>
+      <span class="prop"><T es="Opacidad" en="Opacity" /></span>
       <div class="range">
         <input
           type="range"
@@ -267,20 +304,20 @@
       </div>
 
       {#if !none}
-        <span class="prop">Layer</span>
+        <span class="prop"><T es="Capa" en="Layer" /></span>
         <div class="seg">
-          <button title="Send to back" aria-label="Send to back" onclick={() => set((e) => e.reorder(0))}><Icon name="toBack" /></button>
-          <button title="Send backward" aria-label="Send backward" onclick={() => set((e) => e.reorder(1))}><Icon name="backward" /></button>
-          <button title="Bring forward" aria-label="Bring forward" onclick={() => set((e) => e.reorder(2))}><Icon name="forward" /></button>
-          <button title="Bring to front" aria-label="Bring to front" onclick={() => set((e) => e.reorder(3))}><Icon name="toFront" /></button>
+          <button title={tr({ es: 'Enviar al fondo', en: 'Send to back' })} aria-label={tr({ es: 'Enviar al fondo', en: 'Send to back' })} onclick={() => set((e) => e.reorder(0))}><Icon name="toBack" /></button>
+          <button title={tr({ es: 'Enviar atrás', en: 'Send backward' })} aria-label={tr({ es: 'Enviar atrás', en: 'Send backward' })} onclick={() => set((e) => e.reorder(1))}><Icon name="backward" /></button>
+          <button title={tr({ es: 'Traer adelante', en: 'Bring forward' })} aria-label={tr({ es: 'Traer adelante', en: 'Bring forward' })} onclick={() => set((e) => e.reorder(2))}><Icon name="forward" /></button>
+          <button title={tr({ es: 'Traer al frente', en: 'Bring to front' })} aria-label={tr({ es: 'Traer al frente', en: 'Bring to front' })} onclick={() => set((e) => e.reorder(3))}><Icon name="toFront" /></button>
         </div>
 
-        <span class="prop">Actions</span>
+        <span class="prop"><T es="Acciones" en="Actions" /></span>
         <div class="seg">
-          <button title="Duplicate (Ctrl+D)" aria-label="Duplicate" onclick={() => set((e) => e.duplicate_selected())}>
+          <button title={tr({ es: 'Duplicar (Ctrl+D)', en: 'Duplicate (Ctrl+D)' })} aria-label={tr({ es: 'Duplicar', en: 'Duplicate' })} onclick={() => set((e) => e.duplicate_selected())}>
             <Icon name="copy" />
           </button>
-          <button class="danger" title="Delete (Del)" aria-label="Delete" onclick={() => set((e) => e.delete_selected())}>
+          <button class="danger" title={tr({ es: 'Eliminar (Supr)', en: 'Delete (Del)' })} aria-label={tr({ es: 'Eliminar', en: 'Delete' })} onclick={() => set((e) => e.delete_selected())}>
             <Icon name="trash" />
           </button>
         </div>
@@ -291,27 +328,19 @@
 
 <style>
   .inspector {
-    padding: 10px 12px 16px;
-  }
-  .title {
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: #8a8aa0;
-    margin-bottom: 6px;
+    padding: 10px var(--sidebar-pad-right, 12px) 16px 12px;
   }
   .section {
     padding: 8px 0 10px;
   }
   .section + .section {
-    border-top: 1px solid #efeff5;
+    border-top: 1px solid var(--db-divider);
   }
   h3 {
     margin: 0 0 6px;
     font-size: 13px;
     font-weight: 600;
-    color: #2b2b3a;
+    color: var(--db-text-strong);
   }
   /* Every row shares a 9-column grid (transparent + 7 colours + picker at most),
      so swatches line up across Stroke / Background / Text. */
@@ -323,50 +352,29 @@
     align-items: center;
     margin-bottom: 8px;
   }
-  .swatch,
-  .picker {
+  .swatch {
     width: 100%;
     height: auto;
     aspect-ratio: 1;
   }
   .swatch {
     border-radius: 6px;
-    border: 1px solid rgba(0, 0, 0, 0.12);
+    border: 1px solid var(--db-swatch-ring);
     cursor: pointer;
     padding: 0;
   }
   .swatch.active {
-    outline: 2px solid #6965db;
+    outline: 2px solid var(--db-accent);
     outline-offset: 1px;
   }
   .swatch.transparent {
     background:
-      linear-gradient(45deg, #ddd 25%, transparent 25%, transparent 75%, #ddd 75%),
-      linear-gradient(45deg, #ddd 25%, #fff 25%, #fff 75%, #ddd 75%);
+      linear-gradient(45deg, var(--db-checker) 25%, transparent 25%, transparent 75%, var(--db-checker) 75%),
+      linear-gradient(45deg, var(--db-checker) 25%, var(--db-checker-light) 25%, var(--db-checker-light) 75%, var(--db-checker) 75%);
     background-size: 8px 8px;
     background-position:
       0 0,
       4px 4px;
-  }
-  .picker {
-    padding: 0;
-    border: none;
-    border-radius: 6px;
-    background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red);
-    cursor: pointer;
-    overflow: hidden;
-  }
-  .picker::-webkit-color-swatch-wrapper {
-    padding: 0;
-  }
-  /* Show the rainbow "custom" affordance rather than the current color. */
-  .picker::-webkit-color-swatch {
-    border: none;
-    opacity: 0;
-  }
-  .picker::-moz-color-swatch {
-    border: none;
-    opacity: 0;
   }
   /* Two-column property grid: label | options. */
   .props {
@@ -379,7 +387,7 @@
   }
   .prop {
     font-size: 12px;
-    color: #666;
+    color: var(--db-text-secondary);
   }
   .seg {
     display: flex;
@@ -391,25 +399,35 @@
     height: 26px;
     display: grid;
     place-items: center;
-    border: 1px solid #e4e4ef;
+    border: 1px solid var(--db-border);
     border-radius: 6px;
-    background: #fff;
-    color: #333;
+    background: var(--db-surface);
+    color: var(--db-text);
     font-size: 11px;
     cursor: pointer;
     padding: 0;
   }
   .seg button:hover {
-    background: #f5f5ff;
+    background: var(--db-hover-soft);
   }
   .seg button.active {
-    background: #e0dfff;
-    border-color: #c5c3ff;
-    color: #4a47b1;
+    background: var(--db-active-bg);
+    border-color: var(--db-active-border);
+    color: var(--db-accent-text);
+  }
+  .seg button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .dims {
+    margin-left: 6px;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--db-text-muted);
   }
   .seg button.danger:hover {
-    background: #fff0f0;
-    color: #e03131;
+    background: var(--db-danger-bg);
+    color: var(--db-danger);
   }
   .range {
     display: flex;
@@ -419,11 +437,11 @@
   .range input[type='range'] {
     flex: 1;
     min-width: 0;
-    accent-color: #6965db;
+    accent-color: var(--db-accent);
   }
   .value {
     font-size: 11px;
-    color: #888;
+    color: var(--db-text-muted);
     width: 30px;
     text-align: right;
   }

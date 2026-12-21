@@ -11,6 +11,7 @@ pub mod history;
 mod interaction;
 pub mod recognizer;
 pub mod render_list;
+pub mod shapes;
 pub mod spatial;
 pub mod state;
 
@@ -35,11 +36,18 @@ pub const DIRTY_CAMERA: u32 = 64;
 pub const DIRTY_CLICK: u32 = 128;
 pub const DIRTY_CURSOR: u32 = 256;
 
-/// `selection_info_json().kinds` bits past the per-`NodeKind` ones.
-pub const SEL_EDGE: u32 = 1 << 8;
-pub const SEL_EDGE_LABEL: u32 = 1 << 9;
+/// `selection_info_json().kinds` bits past the per-`NodeKind` ones (which
+/// take bits 0..16, leaving room for new kinds).
+pub const SEL_EDGE: u32 = 1 << 16;
+pub const SEL_EDGE_LABEL: u32 = 1 << 17;
 
 pub const ACCENT: u32 = 0x6965dbff;
+
+/// Default cell size of a new table (world units).
+pub const TABLE_CELL_W: f32 = 120.0;
+pub const TABLE_CELL_H: f32 = 40.0;
+/// Largest table the picker and the engine create.
+pub const TABLE_MAX_DIM: usize = 50;
 
 /// Style applied to newly created items (and mirrored by the inspector).
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +95,8 @@ pub struct TextEdit {
     /// World point of the click that opened an existing label, so the UI can
     /// put the caret there instead of selecting all the text.
     pub click: Option<Pt>,
+    /// Table cell being edited (row-major index), `None` for labels and text.
+    pub cell: Option<usize>,
 }
 
 #[wasm_bindgen]
@@ -101,7 +111,10 @@ pub struct Engine {
     pub(crate) viewer_pannable: bool,
     pub(crate) viewer_zoomable: bool,
     pub(crate) tool: Tool,
-    pub(crate) auto_shape: bool,
+    /// `(rows, cols)` of tables drawn with the Table tool.
+    pub(crate) table_dims: (usize, usize),
+    /// Preset (`shapes::*`) the Polygon tool draws on the canvas.
+    pub(crate) polygon_shape: u8,
     pub(crate) selection: BTreeSet<u32>,
     pub(crate) hovered: u32,
     pub(crate) hovered_anchor: Option<(u32, usize)>,
@@ -134,7 +147,8 @@ impl Engine {
             viewer_pannable: false,
             viewer_zoomable: false,
             tool: Tool::Select,
-            auto_shape: true,
+            table_dims: (3, 3),
+            polygon_shape: shapes::TRIANGLE,
             selection: BTreeSet::new(),
             hovered: 0,
             hovered_anchor: None,
@@ -260,6 +274,8 @@ impl Engine {
 
     pub(crate) fn new_node(&mut self, kind: NodeKind, x: f32, y: f32, w: f32, h: f32) -> Node {
         let d = self.defaults;
+        // Icon captions and table cells read better a step smaller.
+        let small_text = matches!(kind, NodeKind::Icon | NodeKind::Table);
         Node {
             id: self.scene.alloc_id(),
             kind: kind as u8,
@@ -277,14 +293,86 @@ impl Engine {
             opacity: d.opacity,
             z_index: self.scene.max_z() + 1,
             label: String::new(),
-            font_size: d.font_size,
+            font_size: if small_text { (d.font_size * 0.8).max(10.0) } else { d.font_size },
             points: Vec::new(),
             wrap: false,
             min_h: 0.0,
             image: String::new(),
             text_color: d.text_color,
             text_align: d.text_align,
+            cells: Vec::new(),
+            col_widths: Vec::new(),
+            row_heights: Vec::new(),
+            angle: 0.0,
+            shape: 0,
         }
+    }
+
+    /// A library shape (`shapes::*`) of its default size at `(x, y)`.
+    pub(crate) fn new_polygon(&mut self, shape: u8, x: f32, y: f32) -> Node {
+        let shape = shape.min(shapes::COUNT - 1);
+        let (w, h) = shapes::default_size(shape);
+        let mut n = self.new_node(NodeKind::Polygon, x, y, w, h);
+        n.shape = shape;
+        n
+    }
+
+    /// A `rows × cols` table with even columns and rows and empty cells.
+    pub(crate) fn new_table(&mut self, rows: usize, cols: usize, x: f32, y: f32, w: f32, h: f32) -> Node {
+        let (rows, cols) = (rows.clamp(1, TABLE_MAX_DIM), cols.clamp(1, TABLE_MAX_DIM));
+        let mut n = self.new_node(NodeKind::Table, x, y, w, h);
+        n.cells = vec![String::new(); rows * cols];
+        n.col_widths = vec![1.0 / cols as f32; cols];
+        n.row_heights = vec![1.0 / rows as f32; rows];
+        n.rounded = false;
+        n
+    }
+
+    /// Inserts a finished node centred on screen point `(sx, sy)`, selects it
+    /// and returns to the Select tool, all as one undo step.
+    fn place_node(&mut self, mut n: Node, sx: f32, sy: f32) -> u32 {
+        self.cancel_interaction();
+        self.cancel_text_edit();
+        let (cx, cy) = self.camera.screen_to_world(sx, sy);
+        (n.x, n.y) = (cx - n.w * 0.5, cy - n.h * 0.5);
+        let id = n.id;
+        self.tx_begin();
+        self.insert_node(n);
+        self.tx_commit(None);
+        self.set_tool(interaction::Tool::Select as u8);
+        self.selection.clear();
+        self.selection.insert(id);
+        self.mark_selection();
+        id
+    }
+
+    /// Applies `f` to every selected table inside one history entry.
+    /// Edits one table as a single undo step (no-op for anything else).
+    fn edit_table(&mut self, id: u32, f: impl FnOnce(&mut Node)) {
+        if self.viewer || !self.scene.nodes.get(&id).is_some_and(|n| n.kind() == NodeKind::Table) {
+            return;
+        }
+        // A cell editor open on this table would point at a shifted cell.
+        self.cancel_interaction();
+        self.cancel_text_edit();
+        self.tx_begin();
+        if let Some(n) = self.node_mut(id) {
+            f(n);
+        }
+        self.tx_commit(None);
+        self.mark_selection();
+    }
+
+    fn edit_selected_tables(&mut self, f: impl Fn(&mut Node)) {
+        self.tx_begin();
+        for id in self.selection.clone() {
+            if self.scene.nodes.get(&id).is_some_and(|n| n.kind() == NodeKind::Table)
+                && let Some(n) = self.node_mut(id) {
+                f(n);
+            }
+        }
+        self.tx_commit(None);
+        self.mark_selection();
     }
 
     pub(crate) fn new_edge(&mut self, line: bool) -> Edge {
@@ -356,6 +444,28 @@ impl Engine {
         } else if let Some(e) = self.edge_mut(id) {
             e.z_index = z;
         }
+    }
+}
+
+/// Perceived brightness (YIQ luma, 0..255) of `0xRRGGBBAA`.
+fn luma(c: u32) -> f32 {
+    let ch = |s: u32| ((c >> s) & 0xff) as f32;
+    0.299 * ch(24) + 0.587 * ch(16) + 0.114 * ch(8)
+}
+
+/// Brightness below which a fill counts as dark and wants light text. Tuned so
+/// the mid/dark shades of the palette (4 and 5) take white text, except yellow.
+const DARK_LUMA: f32 = 160.0;
+
+/// `text` if it reads on `fill`; otherwise white on dark fills and the default
+/// dark ink on light ones. A (mostly) transparent fill shows the white canvas.
+fn readable_text(fill: u32, text: u32) -> u32 {
+    let dark_fill = fill & 0xff >= 0x80 && luma(fill) < DARK_LUMA;
+    let dark_text = luma(text) < DARK_LUMA;
+    match (dark_fill, dark_text) {
+        (true, true) => 0xffffffff,
+        (false, false) => 0x1e1e1eff,
+        _ => text,
     }
 }
 
@@ -478,11 +588,16 @@ impl Engine {
         self.tool as u8
     }
 
-    pub fn set_auto_shape(&mut self, on: bool) {
-        self.auto_shape = on;
+    /// Size of the tables the Table tool draws on the canvas.
+    pub fn set_table_dims(&mut self, rows: usize, cols: usize) {
+        self.table_dims = (rows.clamp(1, TABLE_MAX_DIM), cols.clamp(1, TABLE_MAX_DIM));
     }
-    pub fn auto_shape(&self) -> bool {
-        self.auto_shape
+    /// Preset (`shapes::*`) the Polygon tool draws on the canvas.
+    pub fn set_polygon_shape(&mut self, shape: u8) {
+        self.polygon_shape = shape.min(shapes::COUNT - 1);
+    }
+    pub fn polygon_shape(&self) -> u8 {
+        self.polygon_shape
     }
     /// Global Select-tool mode: connector anchors (`true`) or resize handles.
     pub fn set_connect_mode(&mut self, on: bool) {
@@ -541,8 +656,10 @@ impl Engine {
     pub fn pointer_down(&mut self, sx: f32, sy: f32, button: u8, shift: bool, pan: bool) {
         interaction::pointer_down(self, sx, sy, button, shift, pan);
     }
-    pub fn pointer_move(&mut self, sx: f32, sy: f32, shift: bool) {
-        interaction::pointer_move(self, sx, sy, shift);
+    /// `straight` (Ctrl/Cmd held) turns the rest of a pen stroke into a
+    /// straight segment from where it was first held.
+    pub fn pointer_move(&mut self, sx: f32, sy: f32, shift: bool, straight: bool) {
+        interaction::pointer_move(self, sx, sy, shift, straight);
     }
     pub fn pointer_up(&mut self, sx: f32, sy: f32) {
         interaction::pointer_up(self, sx, sy);
@@ -560,6 +677,37 @@ impl Engine {
     /// Returns true when the wheel was consumed (JS should preventDefault).
     pub fn wheel(&mut self, sx: f32, sy: f32, dx: f32, dy: f32, zoom_gesture: bool) -> bool {
         interaction::wheel(self, sx, sy, dx, dy, zoom_gesture)
+    }
+
+    /// Screen box `[x, y, w, h]` (CSS px) of cell `row`,`col` of table `id`;
+    /// empty when there is no such cell.
+    pub fn table_cell_screen_rect(&self, id: u32, row: usize, col: usize) -> Vec<f32> {
+        let Some(n) = self.scene.nodes.get(&id).filter(|n| n.kind() == NodeKind::Table) else {
+            return Vec::new();
+        };
+        let (rows, cols) = n.table_dims();
+        if row >= rows || col >= cols {
+            return Vec::new();
+        }
+        n.table_cell_rect(row * cols + col).map_or_else(Vec::new, |(x, y, w, h)| {
+            let (sx, sy) = self.camera.world_to_screen(x, y);
+            let z = self.camera.zoom;
+            vec![sx, sy, w * z, h * z]
+        })
+    }
+
+    /// Right-click at screen `(sx, sy)`: selects the item under the pointer
+    /// (keeping the selection if it is already part of it) and returns
+    /// `[id, row, col, rows, cols]` for the context menu. `id` is 0 over
+    /// empty canvas; `row`/`col` are the table cell under the pointer and
+    /// `rows`/`cols` that table's size, all -1 elsewhere.
+    pub fn context_target(&mut self, sx: f32, sy: f32) -> Vec<i32> {
+        let (id, cell) = interaction::context_target(self, sx, sy);
+        let (rows, cols) = self.scene.nodes.get(&id).map_or((0, 0), |n| n.table_dims());
+        match cell {
+            Some(c) if cols > 0 => vec![id as i32, (c / cols) as i32, (c % cols) as i32, rows as i32, cols as i32],
+            _ => vec![id as i32, -1, -1, -1, -1],
+        }
     }
 
     /// Escape: cancels the active gesture, else clears the selection.
@@ -595,12 +743,14 @@ impl Engine {
         self.text_edit.is_some()
     }
 
-    /// `[screenX, screenY, width, height, fontSizePx, mode(0 text node, 1 label), colorRGB, nodeId,
+    /// `[screenX, screenY, width, height, fontSizePx, mode, colorRGB, nodeId,
     /// wrap(0|1), minHeight, clickX, clickY, bgRGB, bgAlpha(0..1), rounded(0|1),
-    /// halign(0 left, 1 centre, 2 right), borderRGB, borderAlpha, borderWidth]`
+    /// halign(0 left, 1 centre, 2 right), borderRGB, borderAlpha, borderWidth, cell]`
     /// for the active edit, in CSS pixels; empty when no edit is active.
-    /// `wrap`/`minHeight`/`bg*`/`rounded`/`border*` describe a text node's box
-    /// (see `Node`); `click` is where the edit was opened (NaN if new text).
+    /// `mode`: 0 text node, 1 label centred in the box, 2 caption hanging
+    /// from the top of the box (icons). `wrap`/`minHeight`/`bg*`/`rounded`/
+    /// `border*` describe a text node's box (see `Node`); `click` is where the
+    /// edit was opened (NaN if new text); `cell` is the table cell (-1 if none).
     pub fn text_edit_geometry(&self) -> Vec<f32> {
         let Some(te) = &self.text_edit else { return Vec::new() };
         let z = self.camera.zoom;
@@ -612,7 +762,12 @@ impl Engine {
             let color = e.map(|e| e.text_rgba()).unwrap_or(d.text_color);
             (te.world.0 - 100.0, te.world.1 - fs, 200.0, fs * 2.0, fs, 1.0, color, state::TEXT_ALIGN_CENTER)
         } else if let Some(n) = self.scene.nodes.get(&te.id) {
-            if n.kind() == NodeKind::Text {
+            if let Some((x, y, w, h)) = te.cell.and_then(|c| n.table_cell_rect(c)) {
+                (x, y, w, h, n.font_size, 1.0, n.text_rgba(), n.text_halign())
+            } else if n.kind() == NodeKind::Icon {
+                let (x, y, w) = n.icon_caption_origin();
+                (x, y, w, n.font_size * state::LINE_HEIGHT, n.font_size, 2.0, n.text_rgba(), state::TEXT_ALIGN_CENTER)
+            } else if n.kind() == NodeKind::Text {
                 (wrap, min_h, bg, rounded) = (n.wrap, n.min_h, n.fill_color, n.rounded);
                 if n.text_border() {
                     (border, border_w) = (n.stroke_color, n.stroke_width);
@@ -620,7 +775,8 @@ impl Engine {
                 let (w, h) = (n.w.max(n.font_size), n.h.max(n.font_size * 1.25));
                 (n.x, n.y, w, h, n.font_size, 0.0, n.text_rgba(), n.text_halign())
             } else {
-                (n.x, n.y, n.w, n.h, n.font_size, 1.0, n.text_rgba(), n.text_halign())
+                let (x, y, w, h) = n.label_rect();
+                (x, y, w, h, n.font_size, 1.0, n.text_rgba(), n.text_halign())
             }
         } else {
             let fs = d.font_size;
@@ -635,6 +791,7 @@ impl Engine {
             flag(wrap), min_h * z, click.0, click.1,
             (bg >> 8) as f32, (bg & 0xff) as f32 / 255.0, flag(rounded),
             (halign - 1) as f32, (border >> 8) as f32, (border & 0xff) as f32 / 255.0, border_w * z,
+            te.cell.map_or(-1.0, |c| c as f32),
         ]
     }
 
@@ -665,6 +822,10 @@ impl Engine {
                 self.selection.clear();
                 self.selection.insert(id);
             }
+        } else if let Some(cell) = te.cell {
+            if let Some(slot) = self.node_mut(te.id).and_then(|n| n.cells.get_mut(cell)) {
+                *slot = text.to_string();
+            }
         } else if self.scene.nodes.get(&te.id).is_some_and(|n| n.kind() == NodeKind::Text) {
             if text.trim().is_empty() {
                 self.remove_item(te.id);
@@ -686,6 +847,79 @@ impl Engine {
             self.dirty |= DIRTY_TEXT_EDIT;
             self.mark_scene();
         }
+    }
+
+    /// Opens an edit on cell `cell` (row-major) of table `id`, e.g. to move
+    /// to the next cell with Tab. False if there is no such cell.
+    pub fn edit_cell(&mut self, id: u32, cell: usize) -> bool {
+        if self.viewer {
+            return false;
+        }
+        self.cancel_interaction();
+        interaction::request_cell_edit(self, id, cell, None)
+    }
+
+    // ----- tables -----
+
+    /// Adds a `rows × cols` table centred on screen point `(sx, sy)`, selects
+    /// it and returns its id.
+    pub fn add_table(&mut self, rows: usize, cols: usize, sx: f32, sy: f32) -> u32 {
+        if self.viewer {
+            return 0;
+        }
+        let (rows, cols) = (rows.clamp(1, TABLE_MAX_DIM), cols.clamp(1, TABLE_MAX_DIM));
+        let n = self.new_table(rows, cols, 0.0, 0.0, cols as f32 * TABLE_CELL_W, rows as f32 * TABLE_CELL_H);
+        self.place_node(n, sx, sy)
+    }
+
+    // ----- shape library -----
+
+    /// Adds library shape `shape` (`shapes::*`) at its default size centred
+    /// on screen point `(sx, sy)`, selects it and returns its id. It also
+    /// becomes the shape the Polygon tool draws.
+    pub fn add_polygon(&mut self, shape: u8, sx: f32, sy: f32) -> u32 {
+        if self.viewer {
+            return 0;
+        }
+        self.set_polygon_shape(shape);
+        let n = self.new_polygon(shape, 0.0, 0.0);
+        self.place_node(n, sx, sy)
+    }
+
+    /// Number of library shapes (`shapes::COUNT`).
+    pub fn shape_count() -> u8 {
+        shapes::COUNT
+    }
+
+    /// SVG path data of library shape `shape` in a `w`×`h` box, for previews.
+    pub fn shape_svg_path(shape: u8, w: f32, h: f32) -> String {
+        shapes::svg_path(shape, w, h)
+    }
+
+    /// Appends a row to every selected table.
+    pub fn table_add_row(&mut self) {
+        self.edit_selected_tables(|n| n.table_add_line(false));
+    }
+    /// Appends a column to every selected table.
+    pub fn table_add_column(&mut self) {
+        self.edit_selected_tables(|n| n.table_add_line(true));
+    }
+    /// Removes the last row of every selected table (one always stays).
+    pub fn table_remove_row(&mut self) {
+        self.edit_selected_tables(|n| n.table_remove_line(false));
+    }
+    /// Removes the last column of every selected table (one always stays).
+    pub fn table_remove_column(&mut self) {
+        self.edit_selected_tables(|n| n.table_remove_line(true));
+    }
+    /// Inserts an empty column (`col`) or row before line `at` of table `id`
+    /// (`at == count` appends).
+    pub fn table_insert_line_at(&mut self, id: u32, col: bool, at: usize) {
+        self.edit_table(id, |n| n.table_insert_line(col, at));
+    }
+    /// Removes column (`col`) or row `at` of table `id` (one always stays).
+    pub fn table_remove_line_at(&mut self, id: u32, col: bool, at: usize) {
+        self.edit_table(id, |n| n.table_remove_line_at(col, at));
     }
 
     // ----- selection & editing commands -----
@@ -844,11 +1078,25 @@ impl Engine {
             d.text_align = a;
         });
     }
+    /// Also flips the text to white / dark when it would not read on the new fill.
     pub fn set_fill_color(&mut self, c: u32) {
         self.apply_style("fill", move |n, _, d| {
             if let Some(n) = n
-                && n.kind().fillable() { n.fill_color = c }
+                && n.kind().fillable()
+            {
+                n.fill_color = c;
+                let text = n.text_rgba();
+                let fixed = readable_text(c, text);
+                if fixed != text {
+                    // Same legacy-text rule as `set_text_color`.
+                    if n.text_color == 0 && n.kind() == NodeKind::Text {
+                        n.stroke_color = 0;
+                    }
+                    n.text_color = fixed;
+                }
+            }
             d.fill_color = c;
+            d.text_color = readable_text(c, d.text_color);
         });
     }
     pub fn set_stroke_width(&mut self, w: f32) {
@@ -921,7 +1169,7 @@ impl Engine {
 
     /// Bitmask of what the selection contains, so the inspector only offers
     /// properties that apply: bit `NodeKind as u8` per node kind (0 rect …
-    /// 5 image), `SEL_EDGE` for any edge, `SEL_EDGE_LABEL` for a labelled one.
+    /// 8 polygon), `SEL_EDGE` for any edge, `SEL_EDGE_LABEL` for a labelled one.
     fn selection_kinds(&self) -> u32 {
         self.selection.iter().fold(0, |m, id| {
             if let Some(n) = self.scene.nodes.get(id) {
@@ -955,6 +1203,8 @@ impl Engine {
             "textColor": d.text_color,
             "textAlign": d.text_align,
             "kinds": self.selection_kinds(),
+            "tableRows": 0,
+            "tableCols": 0,
         });
         if let Some(id) = self.selection.iter().next() {
             if let Some(n) = self.scene.nodes.get(id) {
@@ -968,6 +1218,9 @@ impl Engine {
                 v["fontSize"] = n.font_size.into();
                 v["textColor"] = n.text_rgba().into();
                 v["textAlign"] = n.text_halign().into();
+                let (rows, cols) = n.table_dims();
+                v["tableRows"] = rows.into();
+                v["tableCols"] = cols.into();
             } else if let Some(e) = self.scene.edges.get(id) {
                 v["strokeColor"] = e.stroke_color.into();
                 v["strokeWidth"] = e.stroke_width.into();
@@ -1016,6 +1269,41 @@ impl Engine {
         self.selection.insert(id);
         self.mark_selection();
         id
+    }
+
+    /// Adds an icon (`svg` = a standalone SVG document drawn with
+    /// `currentColor`) as a `w`×`h` world-unit node centred on screen point
+    /// `(sx, sy)`, selects it and returns its id. It takes the stroke colour.
+    pub fn add_icon(&mut self, svg: &str, w: f32, h: f32, sx: f32, sy: f32) -> u32 {
+        if self.viewer || svg.is_empty() {
+            return 0;
+        }
+        let data = svg.as_bytes();
+        let file_id = state::ImageFile::content_id(data);
+        self.scene.files.entry(file_id.clone()).or_insert_with(|| state::ImageFile {
+            id: file_id.clone(),
+            mime: "image/svg+xml".to_string(),
+            data: data.to_vec(),
+        });
+        let mut n = self.new_node(NodeKind::Icon, 0.0, 0.0, w.max(1.0), h.max(1.0));
+        n.image = file_id;
+        n.opacity = 1.0;
+        self.place_node(n, sx, sy)
+    }
+
+    /// `"<file id>|<rgb>"` for every icon colour in the scene, so an export
+    /// can decode each tinted icon before it draws (see `OP_ICON`).
+    pub fn icon_refs(&self) -> Vec<String> {
+        let mut refs: Vec<String> = self
+            .scene
+            .nodes
+            .values()
+            .filter(|n| n.kind() == NodeKind::Icon && self.scene.files.contains_key(&n.image))
+            .map(|n| format!("{}|{}", n.image, n.stroke_color >> 8))
+            .collect();
+        refs.sort();
+        refs.dedup();
+        refs
     }
 
     /// Ids of the pictures the scene's image nodes show (for preloading).

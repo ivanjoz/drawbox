@@ -13,6 +13,8 @@ export const OP_ARROWHEAD = 9; // tipX, tipY, angle, size, filled (0 open wings,
 export const OP_TEXT = 10; // stringIdx, x, y, w, h, fontSize, mode (0 text, 1 shape label, 2 edge label, 3 text wrapped), halign (0 left, 1 centre, 2 right)
 export const OP_CIRCLE = 11; // cx, cy, r
 export const OP_IMAGE = 12; // stringIdx (image file id), x, y, w, h, radius
+export const OP_ICON = 13; // stringIdx (SVG file id), x, y, w, h — tinted with the current stroke colour
+export const OP_ROTATE = 14; // cx, cy, angle — rotates the following ops about (cx, cy); angle 0 resets
 
 export const POLY_CLOSED = 1;
 export const POLY_SMOOTH = 2;
@@ -34,9 +36,14 @@ export const K_ELLIPSE = 1 << 2;
 export const K_TEXT = 1 << 3;
 export const K_FREEDRAW = 1 << 4;
 export const K_IMAGE = 1 << 5;
-export const K_EDGE = 1 << 8;
-export const K_EDGE_LABEL = 1 << 9;
-export const K_SHAPE = K_RECT | K_DIAMOND | K_ELLIPSE;
+export const K_ICON = 1 << 6;
+export const K_TABLE = 1 << 7;
+/** A shape from the shape library (triangle, star, block arrow…). */
+export const K_POLYGON = 1 << 8;
+export const K_EDGE = 1 << 16;
+export const K_EDGE_LABEL = 1 << 17;
+/** Outlined shapes that take a fill and a label inside. */
+export const K_SHAPE = K_RECT | K_DIAMOND | K_ELLIPSE | K_POLYGON;
 
 export const Tool = {
   Select: 0,
@@ -49,7 +56,18 @@ export const Tool = {
   Freehand: 7,
   Text: 8,
   Eraser: 9,
+  /** Draw-to-shape: a rough stroke snaps to a rectangle, diamond, ellipse or arrow. */
+  Shape: 10,
+  /** Shows the icon library in the sidebar. */
+  Icon: 11,
+  /** Shows the table size picker; dragging on the canvas draws a table. */
+  Table: 12,
+  /** Shows the shape library; dragging on the canvas draws the picked shape. */
+  Polygon: 13,
 } as const;
+
+/** Drag-and-drop type of a shape library item (the data is its preset number). */
+export const SHAPE_DRAG_TYPE = 'application/x-drawbox-shape';
 export type ToolId = (typeof Tool)[keyof typeof Tool];
 
 /** Indexed by `engine.cursor()`. */
@@ -66,6 +84,8 @@ export const CURSORS = [
   'ew-resize',
   'text',
   'cell',
+  // 12: rotation handle (a circular arrow).
+  `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4' stroke='%23000' stroke-width='2'/%3E%3C/g%3E%3C/svg%3E") 12 12, crosshair`,
 ];
 
 export const FONT_FAMILY = `'Segoe UI', system-ui, -apple-system, Roboto, sans-serif`;

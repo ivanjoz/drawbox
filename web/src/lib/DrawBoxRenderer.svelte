@@ -11,6 +11,9 @@
   import { Engine, loadEngine } from './engine';
   import CanvasViewport from './canvas/CanvasViewport.svelte';
   import { DIRTY_CLICK } from './canvas/protocol';
+  import { tr } from './i18n.svelte';
+  import { paletteFor } from './canvas/themeColors';
+  import type { Theme } from './theme.svelte';
 
   interface Props {
     /** colbin payload: Base64URL string or raw bytes. */
@@ -25,6 +28,8 @@
     showControls?: boolean;
     /** CSS color, 'transparent', 'grid' or 'dots'. */
     background?: string;
+    /** Colour theme of the diagram ('light' shows the stored colours). */
+    theme?: Theme;
     class?: string;
     style?: string;
     onNodeClick?: (event: { id: number; label: string }) => void;
@@ -41,6 +46,7 @@
     maxZoom = 4.0,
     showControls = false,
     background = 'transparent',
+    theme = 'light',
     class: className = '',
     style = '',
     onNodeClick,
@@ -69,7 +75,8 @@
   });
 
   const gridKind = $derived(background === 'grid' ? 1 : background === 'dots' ? 2 : 0);
-  const bgColor = $derived(gridKind ? '#ffffff' : background);
+  const palette = $derived(paletteFor(theme));
+  const bgColor = $derived(gridKind ? palette.canvasBg : background);
 
   // Reload the scene whenever `data` changes.
   $effect(() => {
@@ -118,7 +125,7 @@
   }
 </script>
 
-<div class="drawbox-renderer {className}" style:background={bgColor} {style}>
+<div class="drawbox-renderer {className}" data-theme={theme} style:background={bgColor} {style}>
   {#if engine && memory}
     <CanvasViewport
       bind:this={viewport}
@@ -129,6 +136,7 @@
       ownTouch={pannable || zoomable}
       {onframe}
       {onresize}
+      {palette}
     />
   {/if}
   {#if error}
@@ -136,9 +144,9 @@
   {/if}
   {#if showControls && engine}
     <div class="controls">
-      <button aria-label="Zoom out" onclick={() => control((e) => e.zoom_out())}>−</button>
-      <button aria-label="Zoom in" onclick={() => control((e) => e.zoom_in())}>+</button>
-      <button aria-label="Fit view" onclick={() => control((e) => e.fit_view(padding))}>⤢</button>
+      <button aria-label={tr({ es: 'Alejar', en: 'Zoom out' })} onclick={() => control((e) => e.zoom_out())}>−</button>
+      <button aria-label={tr({ es: 'Acercar', en: 'Zoom in' })} onclick={() => control((e) => e.zoom_in())}>+</button>
+      <button aria-label={tr({ es: 'Ajustar a la vista', en: 'Fit view' })} onclick={() => control((e) => e.fit_view(padding))}>⤢</button>
     </div>
   {/if}
 </div>
@@ -179,10 +187,21 @@
     border: none;
     border-radius: 6px;
     background: none;
+    color: #333;
     cursor: pointer;
     font-size: 15px;
   }
   .controls button:hover {
     background: #f1f0ff;
+  }
+  [data-theme='dark'] .controls {
+    background: rgba(36, 36, 44, 0.92);
+    border-color: #33333e;
+  }
+  [data-theme='dark'] .controls button {
+    color: #d4d4de;
+  }
+  [data-theme='dark'] .controls button:hover {
+    background: #2c2a45;
   }
 </style>

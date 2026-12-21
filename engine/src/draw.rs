@@ -2,8 +2,10 @@
 //! shapes, edges, labels — culled to the viewport through the R-Tree) and
 //! `interactive` (hover, anchors, selection, handles, previews, strokes).
 
-use crate::interaction::{HANDLE_OUTSET, Interaction, handle_mask, handle_positions, preview_edge};
-use crate::render_list::{POLY_SMOOTH, RenderList, Style, dash_for};
+use crate::interaction::{
+    HANDLE_OUTSET, Interaction, ROTATE_HANDLE_RADIUS, Tool, handle_positions, preview_edge, rotate_handle_position,
+};
+use crate::render_list::{POLY_CLOSED, POLY_SMOOTH, RenderList, Style, dash_for};
 use crate::state::{ANCHOR_SLOTS, Edge, EdgeKind, EdgePath, Node, NodeKind};
 use crate::{ACCENT, Engine};
 
@@ -53,12 +55,37 @@ fn edge_style(e: &Edge, faded: bool) -> Style {
 fn node_shape(list: &mut RenderList, n: &Node) {
     match n.kind() {
         NodeKind::Rect | NodeKind::Image => list.rect(n.x, n.y, n.w, n.h, n.corner_radius()),
+        NodeKind::Icon | NodeKind::Table => list.rect(n.x, n.y, n.w, n.h, 0.0),
         // Obtuse diamond corners flatten quickly under arcTo, so keep the radius small.
         NodeKind::Diamond => list.diamond(n.x, n.y, n.w, n.h, if n.rounded { (n.w.min(n.h) * 0.05).min(8.0) } else { 0.0 }),
         NodeKind::Ellipse => list.ellipse(n.x, n.y, n.w, n.h),
         NodeKind::Text => list.rect(n.x, n.y, n.w, n.h, 0.0),
-        NodeKind::Freedraw => list.poly(&n.freedraw_world_points(), POLY_SMOOTH),
+        NodeKind::Freedraw => list.poly(&n.freedraw_local_points(), POLY_SMOOTH),
+        NodeKind::Polygon => list.poly(&n.polygon_local_points(), POLY_CLOSED),
     }
+}
+
+/// Starts drawing in `n`'s rotated frame; pair with `end_rotation`.
+fn begin_rotation(list: &mut RenderList, n: &Node) -> bool {
+    if n.angle == 0.0 {
+        return false;
+    }
+    let (cx, cy) = n.center();
+    list.rotate(cx, cy, n.angle);
+    true
+}
+
+fn end_rotation(list: &mut RenderList, rotated: bool) {
+    if rotated {
+        list.rotate(0.0, 0.0, 0.0);
+    }
+}
+
+/// `node_shape`, rotated with the node.
+fn node_outline(list: &mut RenderList, n: &Node) {
+    let r = begin_rotation(list, n);
+    node_shape(list, n);
+    end_rotation(list, r);
 }
 
 fn edge_shape(list: &mut RenderList, path: &EdgePath, e: &Edge) {
@@ -73,6 +100,98 @@ fn edge_shape(list: &mut RenderList, path: &EdgePath, e: &Edge) {
             EdgePath::Cubic(c) => (c[3], path.end_angle()),
         };
         list.arrowhead(tip, angle, 10.0 + e.stroke_width * 2.0, kind == EdgeKind::Triangle);
+    }
+}
+
+/// Alpha of the header row's tint (the stroke colour, very light).
+const TABLE_HEADER_ALPHA: u32 = 0x14;
+
+/// A table: background, a tinted header row, the grid, then the cell texts
+/// (except `skip`, the cell being edited).
+fn draw_table(list: &mut RenderList, n: &Node, faded: bool, skip: Option<usize>) {
+    let style = node_style(n, faded);
+    let (xs, ys) = (n.table_col_lines(), n.table_row_lines());
+    // Fills stay clean even when the grid is sketchy.
+    let fill_only = |fill: u32| Style { stroke: 0, fill, rough: 0.0, ..style };
+    if n.fill_color & 0xff != 0 {
+        list.style(&fill_only(n.fill_color));
+        list.rect(n.x, n.y, n.w, n.h, 0.0);
+    }
+    if ys.len() > 2 {
+        list.style(&fill_only((n.stroke_color & 0xffffff00) | TABLE_HEADER_ALPHA));
+        list.rect(n.x, n.y, n.w, ys[1] - n.y, 0.0);
+    }
+    list.style(&Style { fill: 0, ..style });
+    list.rect(n.x, n.y, n.w, n.h, 0.0);
+    // Inner lines only: the outline above draws the outer ones.
+    for &x in xs.iter().skip(1).take(xs.len().saturating_sub(2)) {
+        list.poly(&[(x, n.y), (x, n.y + n.h)], 0.0);
+    }
+    for &y in ys.iter().skip(1).take(ys.len().saturating_sub(2)) {
+        list.poly(&[(n.x, y), (n.x + n.w, y)], 0.0);
+    }
+    list.style(&text_style(n, faded));
+    let (rows, cols) = n.table_dims();
+    for idx in 0..rows * cols {
+        let text = n.table_cell(idx);
+        if text.is_empty() || skip == Some(idx) {
+            continue;
+        }
+        let (r, c) = (idx / cols, idx % cols);
+        list.text(text, xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r], n.font_size, 1.0, halign(n));
+    }
+}
+
+/// A committed node in its local (unrotated) frame. `editing`: its text is
+/// being edited (the overlay draws it; for a table only `editing_cell`).
+fn draw_node(list: &mut RenderList, n: &Node, faded: bool, editing: bool, editing_cell: Option<usize>) {
+    match n.kind() {
+        NodeKind::Text => {
+            // While editing, the overlay draws the text and its box.
+            if editing {
+                return;
+            }
+            if let Some((x, y, w, h, r)) = n.text_background() {
+                let mut bg = node_style(n, faded);
+                if !n.text_border() {
+                    (bg.stroke, bg.rough) = (0, 0.0);
+                }
+                list.style(&bg);
+                list.rect(x, y, w, h, r);
+            }
+            list.style(&text_style(n, faded));
+            // mode 3: word-wrapped at the box width.
+            list.text(&n.label, n.x, n.y, n.w, n.h, n.font_size, if n.wrap { 3.0 } else { 0.0 }, halign(n));
+        }
+        NodeKind::Image => {
+            // Only the opacity of the style applies to a picture.
+            list.style(&node_style(n, faded));
+            list.image(&n.image, n.x, n.y, n.w, n.h, n.corner_radius());
+        }
+        NodeKind::Icon => {
+            list.style(&node_style(n, faded));
+            list.icon(&n.image, n.x, n.y, n.w, n.h);
+            if !n.label.is_empty() && !editing {
+                let (x, y, w) = n.icon_caption_origin();
+                list.style(&text_style(n, faded));
+                // mode 3: wrapped at `w`, top-anchored, centred.
+                list.text(&n.label, x, y, w, 0.0, n.font_size, 3.0, 1.0);
+            }
+        }
+        NodeKind::Table => draw_table(list, n, faded, if editing { editing_cell } else { None }),
+        _ => {
+            list.style(&node_style(n, faded));
+            node_shape(list, n);
+            // Open strokes (a cylinder's rim) on top of the fill.
+            for d in n.polygon_local_details() {
+                list.poly(&d, 0.0);
+            }
+            if !n.label.is_empty() && !editing {
+                let (x, y, w, h) = n.label_rect();
+                list.style(&text_style(n, faded));
+                list.text(&n.label, x, y, w, h, n.font_size, 1.0, halign(n));
+            }
+        }
     }
 }
 
@@ -97,6 +216,7 @@ impl Engine {
         visible.sort_unstable();
 
         let editing = self.text_edit.as_ref().map(|t| t.id).unwrap_or(0);
+        let editing_cell = self.text_edit.as_ref().and_then(|t| t.cell);
         for (_, id, is_edge) in visible {
             let faded = self.eraser_marks.contains(&id);
             if is_edge {
@@ -111,35 +231,9 @@ impl Engine {
                 }
             } else {
                 let Some(n) = self.scene.nodes.get(&id) else { continue };
-                if n.kind() == NodeKind::Text {
-                    // While editing, the overlay draws the text and its box.
-                    if editing != id {
-                        if let Some((x, y, w, h, r)) = n.text_background() {
-                            let mut bg = node_style(n, faded);
-                            if !n.text_border() {
-                                (bg.stroke, bg.rough) = (0, 0.0);
-                            }
-                            list.style(&bg);
-                            list.rect(x, y, w, h, r);
-                        }
-                        list.style(&text_style(n, faded));
-                        // mode 3: word-wrapped at the box width.
-                        list.text(&n.label, n.x, n.y, n.w, n.h, n.font_size, if n.wrap { 3.0 } else { 0.0 }, halign(n));
-                    }
-                    continue;
-                }
-                if n.kind() == NodeKind::Image {
-                    // Only the opacity of the style applies to a picture.
-                    list.style(&node_style(n, faded));
-                    list.image(&n.image, n.x, n.y, n.w, n.h, n.corner_radius());
-                    continue;
-                }
-                list.style(&node_style(n, faded));
-                node_shape(list, n);
-                if !n.label.is_empty() && editing != id {
-                    list.style(&text_style(n, faded));
-                    list.text(&n.label, n.x, n.y, n.w, n.h, n.font_size, 1.0, halign(n));
-                }
+                let rotated = begin_rotation(list, n);
+                draw_node(list, n, faded, editing == id, editing_cell);
+                end_rotation(list, rotated);
             }
         }
     }
@@ -162,7 +256,7 @@ impl Engine {
         if halo && self.hovered != 0 && !self.selection.contains(&self.hovered) {
             if let Some(n) = self.scene.nodes.get(&self.hovered) {
                 list.style(&Style::overlay(HOVER_HALO, 0, n.stroke_width + HOVER_HALO_WIDTH * px));
-                node_shape(list, n);
+                node_outline(list, n);
             } else if let Some(e) = self.scene.edges.get(&self.hovered) {
                 list.style(&Style::overlay(0x6965db66, 0, e.stroke_width + 4.0 * px));
                 edge_shape(list, &self.scene.edge_path(e), e);
@@ -202,9 +296,11 @@ impl Engine {
                     list.circle(a.0, a.1, 11.0 * px);
                 }
             }
-            Interaction::Drawing { points } => {
+            Interaction::Drawing { points, .. } => {
                 let d = self.defaults;
-                let shape_mode = self.auto_shape;
+                // Draw-to-shape strokes are a translucent guide; freehand
+                // shows the stroke exactly as it will be kept.
+                let shape_mode = self.tool == Tool::Shape;
                 list.style(&Style {
                     stroke: if shape_mode { (d.stroke_color & 0xffffff00) | 0x99 } else { d.stroke_color },
                     fill: 0,
@@ -220,7 +316,7 @@ impl Engine {
                 list.style(&Style::overlay(ERASE, 0, 1.5 * px));
                 for id in &self.eraser_marks {
                     if let Some(n) = self.scene.nodes.get(id) {
-                        node_shape(list, n);
+                        node_outline(list, n);
                     }
                 }
             }
@@ -242,7 +338,7 @@ impl Engine {
                 grow(n.bbox());
                 if self.selection.len() > 1 {
                     list.style(&Style::overlay(ACCENT, 0, px));
-                    node_shape(list, n);
+                    node_outline(list, n);
                 }
             } else if let Some(e) = self.scene.edges.get(id) {
                 let path = self.scene.edge_path(e);
@@ -275,7 +371,7 @@ impl Engine {
         if let Some(n) = single_node
             && n.id == self.connect_mode_node() {
             list.style(&Style::overlay(ACCENT, 0, 1.5 * px));
-            node_shape(list, n);
+            node_outline(list, n);
             return;
         }
 
@@ -283,20 +379,30 @@ impl Engine {
         let mut dashed = Style::overlay(ACCENT, 0, px);
         dashed.dash = (4.0 * px, 3.0 * px);
         list.style(&dashed);
+        // A single node's box turns with it; a group gets its world bounds.
+        let rotated = single_node.is_some_and(|n| begin_rotation(list, n));
+        if let Some(n) = single_node {
+            bounds = n.local_bbox();
+        }
         list.rect(bounds.0 - o, bounds.1 - o, bounds.2 - bounds.0 + 2.0 * o, bounds.3 - bounds.1 + 2.0 * o, 0.0);
 
         if let Some(n) = single_node
             && n.id == self.resize_mode_node() {
-            let hs = handle_positions(n.x, n.y, n.w, n.h, 1.0 / px);
-            let mask = handle_mask(n.kind());
-            let size = 8.0 * px;
+            let zoom = 1.0 / px;
+            // Rotation handle: a stem up from the top of the box to a knob.
+            let knob = rotate_handle_position(n, zoom);
+            let r = ROTATE_HANDLE_RADIUS * px;
+            list.style(&Style::overlay(ACCENT, 0, px));
+            list.poly(&[(knob.0, bounds.1 - o), (knob.0, knob.1 + r)], 0.0);
             list.style(&Style::overlay(ACCENT, WHITE, 1.5 * px));
-            for (i, h) in hs.iter().enumerate() {
-                if mask[i] {
-                    list.rect(h.0 - size * 0.5, h.1 - size * 0.5, size, size, 2.0 * px);
-                }
+            list.circle(knob.0, knob.1, r);
+            // Corner resize handles.
+            let size = 8.0 * px;
+            for h in handle_positions(n.x, n.y, n.w, n.h, zoom) {
+                list.rect(h.0 - size * 0.5, h.1 - size * 0.5, size, size, 2.0 * px);
             }
         }
+        end_rotation(list, rotated);
     }
 
     fn draw_anchors(&self, list: &mut RenderList, px: f32) {
