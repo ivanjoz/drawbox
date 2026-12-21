@@ -8,13 +8,13 @@
   never holds scene state.
 -->
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { flushSync, onMount, untrack, type Snippet } from 'svelte';
   import type { Engine } from '../engine';
   import { tr } from '../i18n.svelte';
   import { drawRenderList } from './renderer';
   import { imageResolver } from './images';
   import { LIGHT, type Palette } from './themeColors';
-  import { CURSORS, DIRTY_CURSOR, DIRTY_INTERACTIVE, DIRTY_STATIC } from './protocol';
+  import { CURSORS, DIRTY_CURSOR, DIRTY_INTERACTIVE, DIRTY_STATIC, Tool } from './protocol';
 
   interface Props {
     engine: Engine;
@@ -144,14 +144,87 @@
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  // ----- touch: two-finger pan / pinch zoom, long press, double tap -----
+
+  const LONG_PRESS_MS = 500;
+  /** A touch that moves farther than this (CSS px) is a drag, not a press or tap. */
+  const TAP_SLOP = 10;
+  const DOUBLE_TAP_MS = 350;
+
+  /** Fingers on the canvas: where each went down and where it is now. */
+  const touches = new Map<number, { start: [number, number]; at: [number, number] }>();
+  /** Two-finger gesture in progress: the fingers' last midpoint and spread. */
+  let pinch: { mid: [number, number]; dist: number } | null = null;
+  /** Pointers whose input no longer reaches the engine (a pinch or long press took them over). */
+  const ignored = new Set<number>();
+  let pressTimer = 0;
+  let lastTap: { t: number; x: number; y: number } | null = null;
+  /** Type of the last pointer pressed, to tell a touch's emulated mouse events apart. */
+  let lastPointerType = 'mouse';
+
+  function pinchState(): { mid: [number, number]; dist: number } {
+    const [a, b] = [...touches.values()].map((t) => t.at);
+    return { mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dist: Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])) };
+  }
+
+  function clearPress() {
+    clearTimeout(pressTimer);
+    pressTimer = 0;
+  }
+
+  /**
+   * Runs the frame now instead of on the next animation frame, and flushes the
+   * UI, so a text editor opened by a tap is focused inside the touch event:
+   * mobile browsers only raise the keyboard for focus given during a gesture.
+   */
+  function renderNow() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    frame();
+    flushSync();
+  }
+
+  function ontouchdown(e: PointerEvent, x: number, y: number): boolean {
+    touches.set(e.pointerId, { start: [x, y], at: [x, y] });
+    if (touches.size === 1) {
+      // A long press with the Select tool opens the context menu.
+      if (oncontextmenu && engine.tool() === Tool.Select) {
+        const id = e.pointerId;
+        pressTimer = window.setTimeout(() => {
+          pressTimer = 0;
+          const t = touches.get(id);
+          if (!t || touches.size !== 1) return;
+          engine.cancel_gesture();
+          ignored.add(id);
+          oncontextmenu?.(t.at[0], t.at[1]);
+          requestRender();
+        }, LONG_PRESS_MS);
+      }
+      return false;
+    }
+    // A second finger turns the gesture into a pan / zoom: drop whatever the
+    // first finger started, and stop feeding any finger to the engine.
+    clearPress();
+    lastTap = null;
+    if (!pinch) {
+      engine.cancel_gesture();
+      if (touches.size === 2) pinch = pinchState();
+    }
+    for (const id of touches.keys()) ignored.add(id);
+    requestRender();
+    return true;
+  }
+
   function onpointerdown(e: PointerEvent) {
     if (!captureInput) return;
+    lastPointerType = e.pointerType;
     // Commit an open inline text edit (its blur handler) before the engine
     // sees the press, so a new edit can't replace it unsaved.
     const active = document.activeElement;
     if (active instanceof HTMLTextAreaElement && container.contains(active)) active.blur();
     container.setPointerCapture(e.pointerId);
     const [x, y] = local(e);
+    if (e.pointerType === 'touch' && ontouchdown(e, x, y)) return;
     engine.pointer_down(x, y, e.button, e.shiftKey, spacePan);
     requestRender();
   }
@@ -160,6 +233,19 @@
     pointer = local(e);
     if (!captureInput) return;
     const [x, y] = pointer;
+    const t = touches.get(e.pointerId);
+    if (t) {
+      t.at = [x, y];
+      if (pressTimer && Math.hypot(x - t.start[0], y - t.start[1]) > TAP_SLOP) clearPress();
+      if (pinch && touches.size >= 2) {
+        const next = pinchState();
+        engine.pinch(next.mid[0], next.mid[1], next.mid[0] - pinch.mid[0], next.mid[1] - pinch.mid[1], next.dist / pinch.dist);
+        pinch = next;
+        requestRender();
+        return;
+      }
+    }
+    if (ignored.has(e.pointerId)) return;
     engine.pointer_move(x, y, e.shiftKey, e.ctrlKey || e.metaKey);
     requestRender();
   }
@@ -168,8 +254,34 @@
     if (!captureInput) return;
     if (container.hasPointerCapture(e.pointerId)) container.releasePointerCapture(e.pointerId);
     const [x, y] = local(e);
+    const t = touches.get(e.pointerId);
+    if (t) {
+      touches.delete(e.pointerId);
+      clearPress();
+      // With a third finger down, carry on with the two that are left.
+      if (touches.size < 2) pinch = null;
+      else if (pinch) pinch = pinchState();
+    }
+    if (ignored.delete(e.pointerId)) {
+      requestRender();
+      return;
+    }
     engine.pointer_up(x, y);
-    requestRender();
+    if (!t) {
+      requestRender();
+      return;
+    }
+    // Touch: a second quick tap at the same spot is a double-click (browsers
+    // don't reliably send dblclick for touch).
+    const now = performance.now();
+    const tap = Math.hypot(x - t.start[0], y - t.start[1]) <= TAP_SLOP;
+    if (tap && lastTap && now - lastTap.t < DOUBLE_TAP_MS && Math.hypot(x - lastTap.x, y - lastTap.y) < TAP_SLOP * 2.5) {
+      engine.double_click(x, y);
+      lastTap = null;
+    } else {
+      lastTap = tap ? { t: now, x, y } : null;
+    }
+    renderNow();
   }
 
   function onpointerleave() {
@@ -180,7 +292,8 @@
   }
 
   function ondblclick(e: MouseEvent) {
-    if (!captureInput) return;
+    // Touch double taps are detected in onpointerup.
+    if (!captureInput || lastPointerType === 'touch') return;
     const [x, y] = local(e);
     engine.double_click(x, y);
     requestRender();
@@ -191,7 +304,8 @@
     // Keep the browser's own menu (copy / paste…) inside the inline text editor.
     if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
     e.preventDefault();
-    if (!oncontextmenu) return;
+    // A touch long press is handled by our own timer (iOS sends no contextmenu).
+    if (!oncontextmenu || lastPointerType === 'touch') return;
     const [x, y] = local(e);
     oncontextmenu(x, y);
     requestRender();
@@ -229,6 +343,7 @@
     resize();
     return () => {
       alive = false;
+      clearPress();
       ro.disconnect();
       container.removeEventListener('wheel', onwheel);
       if (raf) cancelAnimationFrame(raf);
@@ -267,6 +382,7 @@
     overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
   .layer {
     position: absolute;

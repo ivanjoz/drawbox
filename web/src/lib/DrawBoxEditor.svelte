@@ -10,6 +10,7 @@
   import CanvasViewport from './canvas/CanvasViewport.svelte';
   import TextOverlay from './canvas/TextOverlay.svelte';
   import LeftSidebar from './ui/LeftSidebar.svelte';
+  import MobileToolbar from './ui/MobileToolbar.svelte';
   import MainMenu, { type ActionGroup, type CurrentDiagram, type MenuSection } from './ui/MainMenu.svelte';
   import ContextMenu, { type MenuSection as CtxSection } from './ui/ContextMenu.svelte';
   import { TOOLS } from './ui/ToolPalette.svelte';
@@ -34,6 +35,11 @@
     store?: DiagramStore;
     /** The saved diagram the canvas belongs to (bindable; persist it to reopen it). */
     current?: CurrentDiagram | null;
+    /**
+     * `desktop`: left sidebar. `mobile`: bottom toolbar for phones. `auto`
+     * (default): mobile on narrow screens and on touch screens in landscape.
+     */
+    layout?: 'auto' | 'desktop' | 'mobile';
     class?: string;
     style?: string;
   }
@@ -43,9 +49,22 @@
     onpreview,
     store,
     current = $bindable(null),
+    layout = 'auto',
     class: className = '',
     style = '',
   }: Props = $props();
+
+  const MOBILE_QUERY = '(max-width: 640px), (pointer: coarse) and (max-height: 500px)';
+  let phone = $state(false);
+  onMount(() => {
+    const mq = window.matchMedia(MOBILE_QUERY);
+    const update = () => (phone = mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  });
+  const mobile = $derived(layout === 'mobile' || (layout === 'auto' && phone));
+  let mobileBar = $state<MobileToolbar>();
 
   let memory = $state<WebAssembly.Memory>();
   let ctl = $state<EditorController>();
@@ -653,17 +672,20 @@
 
 <svelte:window {onkeydown} {onkeyup} {onpaste} onblur={() => (spacePan = false)} />
 
-<div class="drawbox-editor {className}" data-theme={theme.mode} {style}>
+<div class={['drawbox-editor', className, { mobile }]} data-theme={theme.mode} {style}>
   {#if ctl && memory}
-    <LeftSidebar
-      {ctl}
-      {menuOpen}
-      {dirty}
-      docName={current?.name}
-      onmenu={() => (menuOpen ? (menuOpen = false) : openMenu())}
-    />
+    {#if !mobile}
+      <LeftSidebar
+        {ctl}
+        {menuOpen}
+        {dirty}
+        docName={current?.name}
+        onmenu={() => (menuOpen ? (menuOpen = false) : openMenu())}
+      />
+    {/if}
     <main
       class={['canvas-area', { dropping }]}
+      onpointerdown={() => mobileBar?.close()}
       {ondragover}
       ondragleave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dropping = false;
@@ -715,6 +737,16 @@
         />
       {/if}
     </main>
+    {#if mobile}
+      <MobileToolbar
+        bind:this={mobileBar}
+        {ctl}
+        {menuOpen}
+        hidden={!!ctl.textEdit}
+        onmenu={() => (menuOpen ? (menuOpen = false) : openMenu())}
+        onimage={() => imageInput.click()}
+      />
+    {/if}
   {:else}
     <div class="loading"><T es="Cargando motor…" en="Loading engine…" /></div>
   {/if}
@@ -834,6 +866,14 @@
     flex: 1;
     min-width: 0;
     height: 100%;
+  }
+  /* Phone layout: canvas on top, toolbar fixed below it. */
+  .drawbox-editor.mobile {
+    flex-direction: column;
+  }
+  .drawbox-editor.mobile .canvas-area {
+    height: auto;
+    min-height: 0;
   }
   .canvas-area.dropping::after {
     content: '';

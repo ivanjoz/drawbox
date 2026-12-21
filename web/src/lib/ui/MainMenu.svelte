@@ -687,4 +687,69 @@
     font-weight: 600;
     color: var(--db-accent);
   }
+
+  /* ----- narrow screens: the nav becomes a scrolling row above the content ----- */
+  @media (max-width: 640px) {
+    /* Full screen over the canvas (the toolbar stays below it). */
+    .dialog {
+      inset: 0;
+      flex-direction: column;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    /* In a column, let the content shrink to the dialog so .body scrolls. */
+    .content {
+      min-height: 0;
+    }
+    .nav {
+      flex: 0 0 auto;
+      flex-direction: row;
+      align-items: center;
+      gap: 4px;
+      padding: 8px;
+      overflow-x: auto;
+      border-right: none;
+      border-bottom: 1px solid var(--db-divider);
+    }
+    .nav-title {
+      display: none;
+    }
+    .nav-item {
+      flex: 0 0 auto;
+      gap: 6px;
+      padding: 8px;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* Icons only on the active section, so the row fits a small phone. */
+    .nav-item:not(.active) :global(svg) {
+      display: none;
+    }
+    .lang {
+      margin: 0 0 0 auto;
+      padding: 0 0 0 4px;
+      border-top: none;
+    }
+    .lang-toggle button {
+      min-width: 30px;
+      padding: 4px 6px;
+    }
+    .lang-label {
+      display: none;
+    }
+    .content-head {
+      padding: 10px 14px;
+    }
+    .body {
+      padding: 14px;
+    }
+    .tiles,
+    .cards {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+    }
+    .icon-btn.sm {
+      width: 36px;
+      height: 36px;
+    }
+  }
 </style>

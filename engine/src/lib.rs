@@ -543,6 +543,28 @@ impl Engine {
         self.dirty |= DIRTY_STATIC | DIRTY_INTERACTIVE | DIRTY_CAMERA;
     }
 
+    /// One step of a two-finger touch gesture: the fingers' midpoint moved by
+    /// `(dx, dy)` and now sits at `(sx, sy)`, and their spread changed by
+    /// `scale`. Pans, then zooms about the midpoint so the content under the
+    /// fingers follows them. A viewer only pans / zooms when allowed to.
+    pub fn pinch(&mut self, sx: f32, sy: f32, dx: f32, dy: f32, scale: f32) {
+        if !self.viewer || self.viewer_pannable {
+            self.camera.pan_by(dx, dy);
+        }
+        if (!self.viewer || self.viewer_zoomable) && scale.is_finite() && scale > 0.0 {
+            let z = self.camera.zoom * scale;
+            self.camera.zoom_at(sx, sy, z);
+        }
+        self.dirty |= DIRTY_STATIC | DIRTY_INTERACTIVE | DIRTY_CAMERA;
+    }
+
+    /// Drops the gesture in progress (a second finger landed, or a long press
+    /// opened the context menu), undoing what it did so far. Keeps the selection.
+    pub fn cancel_gesture(&mut self) {
+        self.cancel_interaction();
+        self.mark_overlay();
+    }
+
     /// Centers and scales the camera so the whole scene fits with `padding`
     /// CSS pixels on every side.
     pub fn fit_view(&mut self, padding: f32) {

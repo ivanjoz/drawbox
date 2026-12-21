@@ -1837,4 +1837,36 @@ mod tests {
         v.build_static();
         assert!(v.static_len() > 10);
     }
+
+    #[test]
+    fn pinch_zooms_about_the_fingers_and_cancels_the_gesture() {
+        let mut e = engine();
+        // A finger starts drawing a box, then a second finger lands: nothing is drawn.
+        e.set_tool(2);
+        e.pointer_down(100.0, 100.0, 0, false, false);
+        e.pointer_move(180.0, 160.0, false, false);
+        e.cancel_gesture();
+        e.pointer_up(180.0, 160.0);
+        assert_eq!(e.item_count(), 0);
+        assert!(!e.can_undo());
+
+        // Spreading the fingers 2× about (400, 300) keeps that world point under them.
+        let before = e.camera.screen_to_world(400.0, 300.0);
+        e.pinch(400.0, 300.0, 0.0, 0.0, 2.0);
+        assert!((e.zoom() - 2.0).abs() < 1e-4);
+        let after = e.camera.screen_to_world(400.0, 300.0);
+        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
+
+        // Moving the midpoint pans by the same amount.
+        let x = e.camera_x();
+        e.pinch(450.0, 300.0, 50.0, 0.0, 1.0);
+        assert!((e.camera_x() - x - 50.0).abs() < 1e-3);
+
+        // A viewer that may neither pan nor zoom ignores pinches.
+        let mut v = Engine::new_viewer(true, false, false);
+        v.set_viewport(1000.0, 800.0);
+        v.pinch(400.0, 300.0, 30.0, 30.0, 2.0);
+        assert_eq!(v.zoom(), 1.0);
+        assert_eq!(v.camera_x(), 0.0);
+    }
 }

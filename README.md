@@ -81,6 +81,14 @@ To get a ready-made snippet, open **File menu → Copy `<DrawBoxRenderer />` sni
 | `Esc` | cancel the gesture, close text editing, clear selection |
 | `Ctrl+V` with an image on the clipboard | add the picture at the pointer (PNG, JPEG, WebP, GIF; also drag & drop, or File menu → Insert image). Pictures keep their aspect ratio when resized; `Shift` frees it |
 
+## Phones
+
+On narrow screens (≤ 640 px, or a touch screen in landscape) the sidebar becomes a toolbar fixed to the bottom; force either layout with `<DrawBoxEditor layout="mobile" | "desktop" />`.
+
+- Top row: style tabs (Stroke, Background, Text, More) listing only the groups that apply to the selection or the active tool. Tapping one opens its options in a sheet above the toolbar; tapping it again or touching the canvas closes it. The Icons, Table and Shapes tools show their picker there instead.
+- Two rows of tools: rectangle, diamond, ellipse, text, select / freehand, line, eraser, arrow and the main menu. The tall button on the left swaps them for hand, shapes, draw-to-shape, icons, table, undo, redo, fit view, insert image and theme, and stays there until pressed again.
+- Gestures: two fingers pan and pinch-zoom (cancelling whatever the first finger had started), a long press with the Select tool opens the context menu, and a double tap edits a label. The toolbar hides while the keyboard is up.
+
 ## Notes and deviations from the plan
 
 - The engine is built with `wasm-pack --target web` and loaded with `init()`. That setup needs neither `vite-plugin-wasm` nor `vite-plugin-top-level-await`.
@@ -88,6 +96,6 @@ To get a ready-made snippet, open **File menu → Copy `<DrawBoxRenderer />` sni
 - Icons are `Icon` nodes (kind 6). Each stores its SVG as an `ImageFile` (`image/svg+xml`), so a saved diagram never needs the network. The SVG draws with `currentColor`, which the renderer replaces with the node's stroke colour; the label is a caption below the icon. The built-in set is Tabler Icons (MIT), regenerated with `node web/scripts/build-icon-catalog.mjs`. Searches of 2+ letters also query the public [Iconify API](https://iconify.design) (common Spanish words are translated to English first); each icon set there has its own license.
 - Tables are `Table` nodes (kind 7): `cells` (row-major text), `col_widths` and `row_heights` (fractions of the box, so resizing the table scales the grid). With a table selected, drag an inner line to resize a column or row; the inspector adds and removes the last column or row. The first row is tinted as a header.
 - The R-Tree is bulk-reloaded lazily after each change rather than updated one item at a time. Queries stay O(log n), but each drag step pays one O(n log n) rebuild.
-- Touch pinch-zoom and copy/paste of shapes are not implemented yet (pasting images is).
+- Copy/paste of shapes is not implemented yet (pasting images is).
 - Images are `Image` nodes (kind 5) that point to an `ImageFile` by content hash. The document's `files` list stores each picture's bytes once, and only pictures still in use are saved. Pictures larger than 2048 px or 1 MB are scaled down and re-encoded as WebP before they are stored. Pasting an image's *address* only works if the site allows cross-origin reads (CORS); use "Copy image" instead.
 - Sloppiness 1 and 2 are drawn with [roughjs](https://github.com/rough-stuff/rough) 4.6.4 (MIT). Excalidraw's renderer produces the same output as that version, and `web/src/lib/canvas/sketch.ts` reuses Excalidraw's per-shape options: roughness, small-shape damping, single pass for dashed strokes, and arrowheads capped at roughness 1. One deliberate difference: roughjs's solid fill is a separately jittered path that can spill past the stroke, so the fill instead covers the union of the stroke's own two passes, the same trick Excalidraw uses for arrowheads. Rounded rectangles use Excalidraw's adaptive radius: 25% of the short side, capped at 32. Sketches are generated at the origin and cached (LRU) by geometry, style and seed, so panning, zooming and moving reuse them. Sloppiness 0 is drawn with plain Canvas paths.

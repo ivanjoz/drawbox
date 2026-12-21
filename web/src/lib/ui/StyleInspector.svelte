@@ -1,4 +1,4 @@
-<script lang="ts">
+<script lang="ts" module>
   import type { EditorController } from '../editor.svelte';
   import {
     K_DIAMOND,
@@ -14,9 +14,58 @@
     K_TABLE,
     K_TEXT,
     Tool,
-    hexToU32,
-    u32ToHex,
   } from '../canvas/protocol';
+
+  /** Groups of sections, one per tab of the mobile toolbar ('other' = table, arrow, appearance). */
+  export type InspectorTab = 'stroke' | 'fill' | 'text' | 'other';
+
+  /** Kinds whose defaults a drawing tool edits; other tools edit every default. */
+  const TOOL_KINDS: Partial<Record<number, number>> = {
+    [Tool.Rect]: K_RECT,
+    [Tool.Diamond]: K_DIAMOND,
+    [Tool.Ellipse]: K_ELLIPSE,
+    [Tool.Polygon]: K_POLYGON,
+    [Tool.Arrow]: K_EDGE,
+    [Tool.Line]: K_EDGE,
+    [Tool.Freehand]: K_FREEDRAW,
+    [Tool.Shape]: K_SHAPE | K_EDGE,
+    [Tool.Text]: K_TEXT,
+  };
+  const ALL_KINDS = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_EDGE_LABEL;
+  const LINES = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_TABLE;
+
+  /**
+   * Which inspector sections apply to the selection, or with nothing selected
+   * to the active tool's defaults. Reactive when read inside `$derived`.
+   *
+   * Mirrors what the engine actually draws per kind (engine/src/draw.rs):
+   * pictures only take corners and opacity, icons only a colour (the
+   * stroke's) and a caption, freehand strokes ignore sloppiness, ellipses and
+   * tables have no corners, and edges have no fill and only show text once
+   * they carry a label.
+   */
+  export function inspectorView(ctl: EditorController) {
+    const none = ctl.sel.count === 0;
+    const kinds = none ? (TOOL_KINDS[ctl.tool] ?? ALL_KINDS) : ctl.sel.kinds;
+    const has = (mask: number) => (kinds & mask) !== 0;
+    return {
+      none,
+      stroke: has(LINES | K_ICON),
+      strokeLine: has(LINES),
+      sloppy: has(K_SHAPE | K_TEXT | K_EDGE | K_TABLE),
+      fill: has(K_SHAPE | K_TEXT | K_TABLE),
+      corners: has(K_RECT | K_DIAMOND | K_TEXT | K_IMAGE),
+      edgeStyle: has(K_EDGE),
+      text: has(K_SHAPE | K_TEXT | K_EDGE_LABEL | K_TABLE | K_ICON),
+      // Text alignment applies to shapes, tables and text nodes, not edge labels or captions.
+      textAlign: has(K_SHAPE | K_TEXT | K_TABLE),
+      table: !none && has(K_TABLE),
+    };
+  }
+</script>
+
+<script lang="ts">
+  import { hexToU32, u32ToHex } from '../canvas/protocol';
   import { tr } from '../i18n.svelte';
   import { theme } from '../theme.svelte';
   import { displayHex, paletteFor } from '../canvas/themeColors';
@@ -24,7 +73,9 @@
   import Icon from './Icon.svelte';
   import T from './T.svelte';
 
-  let { ctl }: { ctl: EditorController } = $props();
+  /** `tab`: show only that group of sections (mobile toolbar); every section by default. */
+  let { ctl, tab }: { ctl: EditorController; tab?: InspectorTab } = $props();
+  const shows = (t: InspectorTab) => !tab || tab === t;
 
   const STROKES = ['#1e1e1e', '#e03131', '#2f9e44', '#1971c2', '#f08c00', '#6741d9', '#868e96'];
   const FILLS = ['#ffc9c9', '#b2f2bb', '#a5d8ff', '#ffec99', '#ffd8a8', '#d0bfff', '#e9ecef'];
@@ -66,42 +117,20 @@
     { v: 36, label: 'XL' },
   ];
 
-  /** Kinds whose defaults a drawing tool edits; other tools edit every default. */
-  const TOOL_KINDS: Partial<Record<number, number>> = {
-    [Tool.Rect]: K_RECT,
-    [Tool.Diamond]: K_DIAMOND,
-    [Tool.Ellipse]: K_ELLIPSE,
-    [Tool.Polygon]: K_POLYGON,
-    [Tool.Arrow]: K_EDGE,
-    [Tool.Line]: K_EDGE,
-    [Tool.Freehand]: K_FREEDRAW,
-    [Tool.Shape]: K_SHAPE | K_EDGE,
-    [Tool.Text]: K_TEXT,
-  };
-  const ALL_KINDS = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_EDGE_LABEL;
-
   const s = $derived(ctl.sel);
-  const none = $derived(s.count === 0);
   /** What the inspector is styling: the selection, or the active tool's defaults. */
-  const kinds = $derived(none ? (TOOL_KINDS[ctl.tool] ?? ALL_KINDS) : s.kinds);
-  const has = (mask: number) => (kinds & mask) !== 0;
-
-  // Mirrors what the engine actually draws per kind (engine/src/draw.rs):
-  // pictures only take corners and opacity, icons only a colour (the
-  // stroke's) and a caption, freehand strokes ignore sloppiness, ellipses and
-  // tables have no corners, and edges have no fill and only show text once
-  // they carry a label.
-  const LINES = K_SHAPE | K_TEXT | K_FREEDRAW | K_EDGE | K_TABLE;
-  const showStroke = $derived(has(LINES | K_ICON));
-  const showStrokeLine = $derived(has(LINES));
-  const showSloppy = $derived(has(K_SHAPE | K_TEXT | K_EDGE | K_TABLE));
-  const showFill = $derived(has(K_SHAPE | K_TEXT | K_TABLE));
-  const showCorners = $derived(has(K_RECT | K_DIAMOND | K_TEXT | K_IMAGE));
-  const showEdgeStyle = $derived(has(K_EDGE));
-  const showText = $derived(has(K_SHAPE | K_TEXT | K_EDGE_LABEL | K_TABLE | K_ICON));
-  // Text alignment applies to shapes, tables and text nodes, not edge labels or captions.
-  const showTextAlign = $derived(has(K_SHAPE | K_TEXT | K_TABLE));
-  const showTable = $derived(!none && has(K_TABLE));
+  const view = $derived(inspectorView(ctl));
+  const none = $derived(view.none);
+  const showStroke = $derived(view.stroke && shows('stroke'));
+  const showStrokeLine = $derived(view.strokeLine);
+  const showSloppy = $derived(view.sloppy);
+  const showFill = $derived(view.fill && shows('fill'));
+  const showCorners = $derived(view.corners && shows('fill'));
+  const showEdgeStyle = $derived(view.edgeStyle && shows('other'));
+  const showText = $derived(view.text && shows('text'));
+  const showTextAlign = $derived(view.textAlign);
+  const showTable = $derived(view.table && shows('other'));
+  const showAppearance = $derived(shows('other'));
 
   /** A row with a "transparent" swatch shows it active for alpha 0. */
   const isClear = (color: number, transparent: boolean) => transparent && (color & 0xff) === 0;
@@ -287,6 +316,7 @@
     </div>
   {/if}
 
+  {#if showAppearance}
   <div class="section">
     <h3><T es="Apariencia" en="Appearance" /></h3>
     <div class="props">
@@ -324,6 +354,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 </section>
 
 <style>
@@ -346,7 +377,7 @@
      so swatches line up across Stroke / Background / Text. */
   .swatches {
     display: grid;
-    grid-template-columns: repeat(9, minmax(0, 22px));
+    grid-template-columns: repeat(9, minmax(0, var(--swatch-size, 22px)));
     justify-content: space-between;
     gap: 3px;
     align-items: center;
@@ -396,7 +427,7 @@
   .seg button {
     flex: 1;
     min-width: 0;
-    height: 26px;
+    height: var(--seg-height, 26px);
     display: grid;
     place-items: center;
     border: 1px solid var(--db-border);

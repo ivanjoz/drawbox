@@ -13,7 +13,8 @@
   import Icon from './Icon.svelte';
   import T from './T.svelte';
 
-  let { ctl }: { ctl: EditorController } = $props();
+  /** `autofocus`: focus the search box on open (off on touch, where it would raise the keyboard). */
+  let { ctl, autofocus = true }: { ctl: EditorController; autofocus?: boolean } = $props();
 
   /** Spanish names of the catalog's categories (catalog.ts is generated, in English). */
   const CATEGORY_ES: Record<string, string> = {
@@ -80,7 +81,9 @@
     }
   }
 
-  onMount(() => input.focus());
+  onMount(() => {
+    if (autofocus) input.focus();
+  });
 </script>
 
 {#snippet grid(icons: IconDef[])}
@@ -207,7 +210,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(var(--picker-cols, 6), 1fr);
     gap: 2px;
   }
   .icon {

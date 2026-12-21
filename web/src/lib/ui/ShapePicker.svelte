@@ -110,7 +110,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(var(--picker-cols, 6), 1fr);
     gap: 2px;
   }
   .shape {
